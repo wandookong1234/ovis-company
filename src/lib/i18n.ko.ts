@@ -142,7 +142,7 @@ export const KO: Record<string, string> = {
   "Agent {status}": "에이전트 {status}",
 
   // ---- app header and shell ----
-  "Connecting to herdr web ui…": "herdr web ui에 연결하는 중…",
+  "Connecting to TW Chat…": "TW Chat에 연결하는 중…",
   "Close workspace list": "워크스페이스 목록 닫기",
   "Open workspace list": "워크스페이스 목록 열기",
   "Show workspace list": "워크스페이스 목록 보이기",
@@ -1189,6 +1189,6 @@ export const KO: Record<string, string> = {
   "Go to turn {n}": "{n}번째 턴으로 이동",
   "Show full message": "전체 메시지 보기",
   "Download to open this file.": "다운로드한 뒤 파일을 여세요.",
-  "Start Ovis with the company launcher to sign in.": "회사 모드 시작 스크립트로 Ovis를 실행해 로그인하세요.",
+  "Start TW Chat with the company launcher to sign in.": "회사 모드 시작 스크립트로 TW Chat을 실행해 로그인하세요.",
   "Company mode": "회사 모드",
 };

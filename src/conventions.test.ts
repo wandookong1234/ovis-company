@@ -119,8 +119,9 @@ describe("DESIGN.md", () => {
  */
 const ICON_VERSIONS: Record<string, { sha256: string; cacheName: string }> = {
   ram1: { sha256: "ed82342db3ec3ed2151ddd2d0d77805233e9251758e29972b4f09aa95602041e", cacheName: "herdr-web-ui-v4-ram" },
+  tw1: { sha256: "cbec0c305773301aa32e85a2379f1339d8b63dcee438cc1b55777695357a2b07", cacheName: "herdr-web-ui-v5-tw" },
 };
-const CURRENT_ICONS = "ram1";
+const CURRENT_ICONS = "tw1";
 
 /** The icon images: dotfiles and other strays in public/icons (a Finder .DS_Store) are not icons. */
 function iconFiles(): string[] {

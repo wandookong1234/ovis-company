@@ -46,7 +46,7 @@ async function mount(container: HTMLElement): Promise<void> {
     const token = fragment ? authTokenFromHash(fragment) : takeAuthTokenFromUrl();
     if (window.location.search) window.history.replaceState(null, "", window.location.pathname);
     if (!await prepareCompanyBrowser()) {
-      container.textContent = "이 페이지의 서비스 워커와 캐시를 검사했습니다. 이 창을 새로고침한 뒤 Ovis를 종료하고 시작 스크립트로 다시 실행하세요.";
+      container.textContent = "이 페이지의 서비스 워커와 캐시를 검사했습니다. 이 창을 새로고침한 뒤 TW Chat을 종료하고 시작 스크립트로 다시 실행하세요.";
       return;
     } else if (token) {
       await authenticate(token).catch(() => undefined);

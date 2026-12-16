@@ -78,7 +78,7 @@ export function AccessGate({ reason, initialCode, onUnlocked }: AccessGateProps)
   return (
     <main className="access-gate-screen">
       <div className="access-gate" data-testid="token-gate">
-        <img src="/icons/icon-192.png?v=ram1" alt="" width="44" height="44" className="access-gate-mark" />
+        <img src="/icons/icon-192.png?v=tw1" alt="" width="44" height="44" className="access-gate-mark" />
         <h1 id="access-gate-title" className="access-gate-title">
           herdr <span className="brand-sub">web ui</span>
         </h1>
@@ -86,7 +86,7 @@ export function AccessGate({ reason, initialCode, onUnlocked }: AccessGateProps)
           <p className="access-gate-refused" role="status">{t("Tailscale says this device belongs to someone other than this PC's owner. The owner can still let it in with a pairing code.")}</p>
         )}
         <p className="access-gate-copy">
-          {t(company ? "Start Ovis with the company launcher to sign in." : reason === "token_required" ? "This server requires an access token or a pairing code." : "Pair this device with a code from the PC: Settings → Devices there, or the pair command in its terminal.")}
+          {t(company ? "Start TW Chat with the company launcher to sign in." : reason === "token_required" ? "This server requires an access token or a pairing code." : "Pair this device with a code from the PC: Settings → Devices there, or the pair command in its terminal.")}
         </p>
         {!company && <form aria-labelledby="access-gate-title" onSubmit={submitCode}>
           <label className="access-gate-label" htmlFor="access-gate-code">{t("Pairing code")}</label>

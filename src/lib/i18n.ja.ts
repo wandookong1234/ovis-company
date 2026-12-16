@@ -144,7 +144,7 @@ export const JA: Record<string, string> = {
   "Agent {status}": "エージェント {status}",
 
   // ---- app header and shell ----
-  "Connecting to herdr web ui…": "herdr web ui に接続しています…",
+  "Connecting to TW Chat…": "TW Chat に接続しています…",
   "Close workspace list": "ワークスペース一覧を閉じる",
   "Open workspace list": "ワークスペース一覧を開く",
   "Show workspace list": "ワークスペース一覧を表示",
@@ -1191,6 +1191,6 @@ export const JA: Record<string, string> = {
   "Go to turn {n}": "ターン {n} へ移動",
   "Show full message": "メッセージ全体を表示",
   "Download to open this file.": "ダウンロードしてファイルを開いてください。",
-  "Start Ovis with the company launcher to sign in.": "会社モードの起動スクリプトで Ovis を起動してサインインしてください。",
+  "Start TW Chat with the company launcher to sign in.": "会社モードの起動スクリプトで TW Chat を起動してサインインしてください。",
   "Company mode": "会社モード",
 };

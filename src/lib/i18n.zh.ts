@@ -146,7 +146,7 @@ export const ZH: Record<string, string> = {
   "Agent {status}": "Agent 状态：{status}",
 
   // ---- app header and shell ----
-  "Connecting to herdr web ui…": "正在连接 herdr web ui…",
+  "Connecting to TW Chat…": "正在连接 TW Chat…",
   "Close workspace list": "关闭工作区列表",
   "Open workspace list": "打开工作区列表",
   "Show workspace list": "显示工作区列表",
@@ -1193,6 +1193,6 @@ export const ZH: Record<string, string> = {
   "Go to turn {n}": "跳到第 {n} 轮",
   "Show full message": "显示完整消息",
   "Download to open this file.": "下载后打开文件。",
-  "Start Ovis with the company launcher to sign in.": "请使用公司模式的启动脚本运行 Ovis 并登录。",
+  "Start TW Chat with the company launcher to sign in.": "请使用公司模式的启动脚本运行 TW Chat 并登录。",
   "Company mode": "公司模式",
 };

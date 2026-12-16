@@ -928,7 +928,7 @@ function AboutPage({ updates, herdrVersion, bridgesFollow, onSignOut }: { update
           <button type="button" className="btn" onClick={() => setConfirmSignOut(true)}>{t("Sign out")}</button>
         </SettingsRow>}
         {company && onSignOut && confirmSignOut && <ConfirmDialog title={t("Sign out of this browser?")}
-          body={t("Start Ovis with the company launcher to sign in.")}
+          body={t("Start TW Chat with the company launcher to sign in.")}
           confirmLabel={t("Sign out")} onClose={() => setConfirmSignOut(false)} onConfirm={onSignOut} />}
         <div className="settings-row">
           <div className="settings-row-text">
