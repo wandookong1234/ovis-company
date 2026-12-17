@@ -429,6 +429,8 @@ export interface ConversationTurn {
   ts: string | null;
   /** Last recorded assistant activity, never the next user's timestamp. */
   end_ts?: string;
+  /** The transcript explicitly marked the assistant turn as complete. */
+  completed?: true;
   parts: ConversationPart[];
 }
 

@@ -2,6 +2,13 @@ import { describe, expect, it } from "bun:test";
 
 import { isToolNarration, toolVerb, toolVerbKind } from "./toolVerbs.ts";
 
+it("recognizes the object of a Windows shell command when its label omits console setup", () => {
+  const input = JSON.stringify({ command: "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-ChildItem" });
+  expect(toolVerb({ name: "shell", input }, "Get-ChildItem")).toBe("Ran");
+  expect(toolVerb({ name: "bash", input }, "Get-ChildItem")).toBe("Ran");
+  expect(toolVerb({ name: "shell", input }, "Other command")).toBeNull();
+});
+
 describe("toolVerbKind", () => {
   it("reads every agent's file and shell tools as one of four verbs", () => {
     const expected: Record<string, string> = {

@@ -853,6 +853,7 @@ export const KO: Record<string, string> = {
   "failed": "실패",
   "Error": "오류",
   "{n} failed": "실패 {n}개",
+  "Earlier work ({n})": "앞선 작업 {n}개",
   "Loading conversation…": "대화를 불러오는 중…",
   "Jump to latest": "최신 메시지로 이동",
   "Open image": "이미지 열기",

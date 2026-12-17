@@ -1,4 +1,5 @@
 import { patchFiles, patchText } from "../../shared/patch.ts";
+import { powerShellCommandLabel } from "../../shared/powerShellCommand.ts";
 
 export type ToolVerbKind = "read" | "edit" | "write" | "run";
 
@@ -13,7 +14,8 @@ const VERB_LABEL: Record<ToolVerbKind, string> = {
 /**
  * The tool ids a verb stands for, by exact name (case aside): Claude's Read / Edit / MultiEdit /
  * NotebookEdit / Write / Bash, Codex's exec / exec_command / shell / local_shell / apply_patch,
- * and the lowercase read / edit / write / bash / patch of pi, omp, gjc and omo. Anything else
+ * and the lowercase read / edit / write / bash / patch of pi, omp, gjc and omo. OpenCode uses
+ * bash (1.x) or shell (2.x), with `command` for both. Anything else
  * (Grep, a web or task tool, a todo or goal call, an MCP tool) keeps its own name: a guess by
  * substring would call `mcp__files__read_all` a read.
  */
@@ -59,7 +61,8 @@ function isObjectOf(kind: ToolVerbKind, input: string, object: string): boolean 
   if (typeof args !== "object" || args === null) return false;
   return OBJECT_KEYS[kind].some((key) => {
     const value = (args as Record<string, unknown>)[key];
-    return typeof value === "string" && value.slice(0, SUMMARY_LENGTH) === object;
+    return typeof value === "string" && (value.slice(0, SUMMARY_LENGTH) === object ||
+      (kind === "run" && key === "command" && powerShellCommandLabel(value).slice(0, SUMMARY_LENGTH) === object));
   });
 }
 

@@ -33,6 +33,7 @@ import { join, resolve } from "node:path";
 import type { ConversationMetadata, ConversationPart, ConversationTurn, HerdrPane, SkillActivity } from "../shared/protocol.ts";
 import { trimOutput } from "./tool-output.ts";
 import { MAX_TURNS, toolSummary } from "./transcript-records.ts";
+import { powerShellCommandLabel } from "../shared/powerShellCommand.ts";
 
 /** A page never holds more prompts than this (each opens a user + assistant pair). */
 const MAX_PAGE_PROMPTS = MAX_TURNS / 2;
@@ -149,7 +150,11 @@ export function opencodeRecord(id: string, type: string, data: Row): OpencodeRec
         const state = record(block.state);
         const input = record(state.input);
         const skill = toolSkill(block.name, input, state.status);
-        const summary = toolSummary(block.name, input);
+        const isCommand = block.name === "bash" || block.name === "shell";
+        const command = isCommand ? text(input.command) : null;
+        const description = isCommand ? text(input.description) : null;
+        const summary = description !== null ? description.trim().slice(0, 120)
+          : command !== null ? powerShellCommandLabel(command).slice(0, 120) : toolSummary(block.name, input);
         const part: Extract<ConversationPart, { kind: "tool" }> = {
           kind: "tool",
           name: block.name,
@@ -210,7 +215,12 @@ export function opencodeTurns(records: readonly (OpencodeRecord | null)[]): Conv
   let settled = false;
   for (const entry of records) {
     if (entry === null) continue;
-    if (entry.role === "idle") { settled = true; continue; }
+    if (entry.role === "idle") {
+      const turn = turns.at(-1);
+      if (turn?.role === "assistant") turn.completed = true;
+      settled = true;
+      continue;
+    }
     if (entry.role === "user") { turns.push({ role: "user", ts: entry.ts, parts: [...entry.parts] }); settled = false; continue; }
     let turn = turns[turns.length - 1];
     if (turn === undefined || turn.role !== "assistant" || settled) {
@@ -220,6 +230,7 @@ export function opencodeTurns(records: readonly (OpencodeRecord | null)[]): Conv
     turn.parts.push(...entry.parts);
     if (entry.end !== null) turn.end_ts = entry.end;
     settled = entry.stop;
+    if (settled) turn.completed = true;
   }
   return turns.filter((turn) => turn.parts.length > 0);
 }

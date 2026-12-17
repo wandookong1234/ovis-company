@@ -857,6 +857,7 @@ export const ZH: Record<string, string> = {
   "failed": "失败",
   "Error": "错误",
   "{n} failed": "{n} 个失败",
+  "Earlier work ({n})": "此前的 {n} 项操作",
   "Loading conversation…": "正在加载对话…",
   "Jump to latest": "跳转到最新",
   "Open image": "打开图片",

@@ -47,6 +47,14 @@ export function workStartsOpen(live: boolean, parts: ConversationPart[]): boolea
   return parts.slice(after).some((part) => part.kind === "text" && part.text.trim().length > 0);
 }
 
+/** The most recent visible rows stay out while earlier work can be opened on demand. */
+export function visibleWorkRows(parts: readonly ConversationPart[], showThinking: boolean, live: boolean, earlierOpen: boolean) {
+  const rows = parts.map((part, index) => ({ part, index })).filter(({ part }) =>
+    part.kind === "tool" || part.kind === "text" || (showThinking && part.kind === "thinking"));
+  const earlierCount = live ? Math.max(0, rows.length - 5) : 0;
+  return { rows: earlierOpen ? rows : rows.slice(earlierCount), earlierCount };
+}
+
 type WorkCategory = "edit" | "read" | "command" | "other";
 
 /** "{n} edit" / "{n} edits": both forms are translated, Korean uses one */
@@ -113,7 +121,7 @@ export function formatWorkDuration(startTs: string | null, endTs: string | null)
  * its time: a turn may have no `ts`, and the browser's clock and the transcript's need not agree.
  */
 export function isLiveWorkTurn(turn: ConversationTurn, last: boolean, status?: string, sentOver?: ConversationTurn | null): boolean {
-  if (turn === sentOver) return false;
+  if (turn === sentOver || turn.completed) return false;
   return last && turn.role === "assistant" && (status === "working" || status === "blocked");
 }
 

@@ -170,7 +170,7 @@ describe("OpenCode's rows as a conversation", () => {
     expect(turns).toEqual([
       { role: "user", ts: new Date(T0).toISOString(), parts: [{ kind: "text", text: "Create hello.txt" }] },
       {
-        role: "assistant", ts: new Date(T0 + 10).toISOString(), end_ts: new Date(T0 + 60).toISOString(), parts: [
+        role: "assistant", ts: new Date(T0 + 10).toISOString(), end_ts: new Date(T0 + 60).toISOString(), completed: true, parts: [
           { kind: "thinking", text: "Write it, then read it." },
           { kind: "tool", name: "write", summary: "hello.txt", input: JSON.stringify({ path: "hello.txt", content: "hi\n" }, null, 2), output: "Created file successfully: hello.txt" },
           { kind: "tool", name: "shell", summary: "cat hello.txt", input: JSON.stringify({ command: "cat hello.txt" }, null, 2), output: "hi\n" },
@@ -178,6 +178,32 @@ describe("OpenCode's rows as a conversation", () => {
         ],
       },
     ]);
+  });
+
+  it("labels a Windows shell call with its description or command beyond the encoding setup", () => {
+    const command = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-ChildItem";
+    const [turn] = opencodeTurns([record("assistant", {
+      time: { created: T0 }, finish: "tool-calls",
+      content: [
+        tool("shell", { status: "completed", input: { command } }),
+        tool("bash", { status: "completed", input: { command, description: "  List the working directory  " } }),
+        tool("shell", { status: "completed", input: { command: "[Console]::OutputEncoding = [Text.Encoding]::UTF8\r\n$ProgressPreference = 'SilentlyContinue'\r\nGet-Location" } }),
+        tool("shell", { status: "completed", input: { command: "[Console]::WriteLine('hi')" } }),
+      ],
+    })]);
+    const parts = turn!.parts.filter((part) => part.kind === "tool");
+    expect(parts.map((part) => part.summary)).toEqual(["Get-ChildItem", "List the working directory", "Get-Location", "[Console]::WriteLine('hi')"]);
+    expect(JSON.parse(parts[0]!.input).command).toBe(command);
+  });
+
+  it("marks a turn complete on stop or idle, while a finished tool step is still live", () => {
+    const step = record("assistant", { time: { created: T0, completed: T0 + 1 }, finish: "tool-calls", content: [tool("shell", { input: { command: "dir" } })] });
+    const answer = { time: { created: T0 + 2 }, content: [{ type: "text", text: "Done" }] };
+    const [running] = opencodeTurns([step, record("assistant", answer)]);
+    expect(running?.completed).toBeUndefined();
+    expect(running?.end_ts).toBeDefined();
+    expect(opencodeTurns([step, record("assistant", { ...answer, finish: "stop" })])[0]?.completed).toBe(true);
+    expect(opencodeTurns([step, record("assistant", answer), record("idle", {})])[0]?.completed).toBe(true);
   });
 
   it("shows a prompt as typed, with its pasted images and the skills it mentions", () => {

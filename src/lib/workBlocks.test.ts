@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { formatWorkDuration, splitTurn, workFailed, workStartsOpen, workSummary } from "./workBlocks.ts";
+import { formatWorkDuration, splitTurn, visibleWorkRows, workFailed, workStartsOpen, workSummary } from "./workBlocks.ts";
 import type { ConversationPart } from "../../shared/protocol.ts";
 
 const tool = (name: string, summary = name): Extract<ConversationPart, { kind: "tool" }> => ({ kind: "tool", name, summary, input: "{}", output: "" });
@@ -75,6 +75,26 @@ describe("workStartsOpen", () => {
   });
 });
 
+describe("visibleWorkRows", () => {
+  it("keeps the last five of thirty work rows and can reveal the earlier ones in order", () => {
+    const parts = Array.from({ length: 30 }, (_, index) => tool("shell", `command ${index + 1}`));
+    const recent = visibleWorkRows(parts, true, true, false);
+    expect(recent.earlierCount).toBe(25);
+    expect(recent.rows.map(({ part, index }) => [part, index])).toEqual(parts.slice(-5).map((part, index) => [part, index + 25]));
+    expect(visibleWorkRows(parts, true, true, true).rows.map(({ part }) => part)).toEqual(parts);
+    expect(visibleWorkRows(parts, true, false, false)).toEqual({ rows: parts.map((part, index) => ({ part, index })), earlierCount: 0 });
+  });
+
+  it("counts only visible work, including narration and enabled thinking", () => {
+    const tools = Array.from({ length: 4 }, () => tool("bash"));
+    const parts = [...tools, thinking("Thinking"), text("Narration")];
+    expect(visibleWorkRows(parts, false, true, false)).toEqual({
+      rows: [...tools.map((part, index) => ({ part, index })), { part: parts[5]!, index: 5 }], earlierCount: 0,
+    });
+    expect(visibleWorkRows(parts, true, true, false).earlierCount).toBe(1);
+  });
+});
+
 describe("workSummary", () => {
   it("counts by what the reader cares about, singular and plural", () => {
     expect(workSummary([tool("Edit"), tool("Write"), tool("read"), tool("Bash"), tool("WebFetch")])).toBe("2 edits · 1 file read · 1 command · 1 other tool");
@@ -143,6 +163,17 @@ it("does not title a finished turn as running after a message was sent over it",
   // nothing sent over keeps following the status
   expect(isLiveWorkTurn(finished, true, "working", null)).toBe(true);
   expect(isLiveWorkTurn(finished, true, "working")).toBe(true);
+});
+
+it("folds work after transcript completion even while pane status is behind", async () => {
+  const { isLiveWorkTurn } = await import("./workBlocks.ts");
+  const turn = { role: "assistant" as const, ts: null, parts: [tool("shell"), text("Done")], completed: true as const };
+  for (const status of ["working", "blocked"]) {
+    const live = isLiveWorkTurn(turn, true, status);
+    expect(live).toBe(false);
+    expect(workStartsOpen(live, turn.parts)).toBe(false);
+    expect(splitTurn(turn.parts).answer).toEqual([text("Done")]);
+  }
 });
 
 it("says the open block waits for the user while the agent is blocked, and only then", async () => {

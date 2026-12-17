@@ -30,7 +30,7 @@ import { copyText } from "../lib/clipboard.ts";
 import { attachmentFileName, mentionFileName, type GalleryImage } from "../lib/imageViewer.ts";
 import { useMachineApi } from "../lib/machineContext.tsx";
 import { toTranscriptMessages, type TranscriptMessage } from "../lib/transcript.ts";
-import { isLiveWorkTurn, isWaitingWorkTurn, formatWorkDuration, splitTurn, workFailed, workStartsOpen, workSummary, type ToolPart as ToolPartType } from "../lib/workBlocks.ts";
+import { isLiveWorkTurn, isWaitingWorkTurn, formatWorkDuration, splitTurn, visibleWorkRows, workFailed, workStartsOpen, workSummary, type ToolPart as ToolPartType } from "../lib/workBlocks.ts";
 import { phaseRows, planRows, taskRows, todoRows, type ChecklistRow } from "../lib/checklist.ts";
 import { isTodoTool, parseTodoAnswer, todoCallSummary, type TodoItem, type TodoStatus } from "../lib/todos.ts";
 import { formatGoalTime, turnGoal, type GoalState, type GoalStatus } from "../lib/goals.ts";
@@ -416,12 +416,13 @@ function ThinkingRow({ text, stateKey }: { text: string; stateKey: string }) {
 function WorkBlockView({ paneId, parts, duration, live, waiting, defaultOpen, showThinking }: { paneId: string; parts: ConversationPart[]; duration: string | null; live: boolean; waiting: boolean; defaultOpen: boolean; showThinking: boolean }) {
   const t = useT();
   const [chosenOpen, setOpen] = useChatRowToggle("work", null);
+  const [earlierOpen, setEarlierOpen] = useChatRowToggle("earlier-work", false);
   const open = chosenOpen ?? defaultOpen;
   // reading or working inside the block is a choice to keep it: the fold at the end of the turn
   // must not take the rows from under the reader's focus or close the row they opened
   const keepOpen = () => { if (chosenOpen === null) setOpen(true); };
-  const visible = parts.filter((part) => part.kind !== "skill" && (showThinking || part.kind !== "thinking"));
-  if (visible.length === 0) return null;
+  const { rows, earlierCount } = visibleWorkRows(parts, showThinking, live, earlierOpen === true);
+  if (rows.length === 0) return null;
   const summary = workSummary(parts);
   const failed = workFailed(parts);
   // a blocked agent is not working: the open block takes the sidebar's words for it
@@ -436,10 +437,15 @@ function WorkBlockView({ paneId, parts, duration, live, waiting, defaultOpen, sh
     </button>
     {/* the rows open and fold at the block's measured height; folded and settled, they are not drawn */}
     <AnimatedHeight open={open} animateContent={false}>
-      <div className="work-block-rows" onFocus={keepOpen} onClick={keepOpen}>{visible.map((part, index) =>
-        part.kind === "thinking" ? <ThinkingRow key={index} stateKey={`thinking:${parts.indexOf(part)}`} text={part.text} />
+      <div className="work-block-rows" onFocus={keepOpen} onClick={keepOpen}>
+        {earlierCount > 0 && <button type="button" className="work-block-head" aria-expanded={earlierOpen === true} onClick={() => setEarlierOpen(!earlierOpen)}>
+          <span className="work-row-caret" aria-hidden="true">{earlierOpen ? <ChevronDown /> : <ChevronRight />}</span>
+          {t("Earlier work ({n})", { n: earlierCount })}
+        </button>}
+        {rows.map(({ part, index }) =>
+          part.kind === "thinking" ? <ThinkingRow key={index} stateKey={`thinking:${index}`} text={part.text} />
           : part.kind === "text" ? <div key={index} className="work-narration"><Markdown>{part.text}</Markdown></div>
-            : part.kind === "tool" ? <WorkRow key={index} stateKey={`tool:${parts.indexOf(part)}`} paneId={paneId} part={part} /> : null)}
+            : part.kind === "tool" ? <WorkRow key={index} stateKey={`tool:${index}`} paneId={paneId} part={part} /> : null)}
       </div>
     </AnimatedHeight>
   </section>;

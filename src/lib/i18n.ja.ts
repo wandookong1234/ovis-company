@@ -855,6 +855,7 @@ export const JA: Record<string, string> = {
   "failed": "失敗",
   "Error": "エラー",
   "{n} failed": "失敗 {n} 件",
+  "Earlier work ({n})": "これまでの作業 {n} 件",
   "Loading conversation…": "会話を読み込んでいます…",
   "Jump to latest": "最新に移動",
   "Open image": "画像を開く",
