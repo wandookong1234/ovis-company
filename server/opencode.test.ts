@@ -196,6 +196,23 @@ describe("OpenCode's rows as a conversation", () => {
     expect(JSON.parse(parts[0]!.input).command).toBe(command);
   });
 
+  it.each([
+    ["$ProgressPreference = 'SilentlyContinue'; Get-Location", "Get-Location"],
+    ['$ProgressPreference = "SilentlyContinue"; Get-Location', "Get-Location"],
+    [`$ProgressPreference = 'SilentlyContinue"; Get-Location; #'`, null],
+    ["$ProgressPreference = 'SilentlyContinue';", null],
+  ] as const)("preserves the original Windows input while labeling %s", (body, summary) => {
+    const command = `[Console]::OutputEncoding = [Text.Encoding]::UTF8; ${body}`;
+    const [turn] = opencodeTurns([record("assistant", {
+      time: { created: T0 }, finish: "tool-calls",
+      content: [tool("shell", { status: "completed", input: { command } })],
+    })]);
+    const part = turn?.parts[0];
+    if (part?.kind !== "tool") throw new Error("Expected a shell tool part");
+    expect(part.summary).toBe(summary ?? command);
+    expect(JSON.parse(part.input).command).toBe(command);
+  });
+
   it("marks a turn complete on stop or idle, while a finished tool step is still live", () => {
     const step = record("assistant", { time: { created: T0, completed: T0 + 1 }, finish: "tool-calls", content: [tool("shell", { input: { command: "dir" } })] });
     const answer = { time: { created: T0 + 2 }, content: [{ type: "text", text: "Done" }] };

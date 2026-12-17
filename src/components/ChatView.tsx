@@ -366,20 +366,18 @@ function ToolImages({ paneId, part }: { paneId: string; part: ToolPartType }) {
  * verb table knows reads as verb + object, and its id moves to the title and the opened detail;
  * any other keeps its id in front, as the agent names it.
  */
-function WorkRow({ paneId, part, stateKey }: { paneId: string; part: ToolPartType; stateKey: string }) {
+function WorkRow({ paneId, part, index, open, toggle }: { paneId: string; part: ToolPartType; index: number; open: boolean; toggle: () => void }) {
   const t = useT();
   // the files an output names open from it ("saved /tmp/shot/t0.png")
   const openFile = useContext(OpenFileContext);
-  const [chosen, setOpen] = useChatRowToggle(stateKey, false);
-  const open = chosen === true;
   const whole = useWholeOutput(part.output_ref);
   const summary = part.arguments_omitted ? t("Arguments omitted (too large)") : todoCallSummary(part) ?? part.summary;
   // reads the call's input: once per call, not on every poll of the transcript
   const { verb, narration } = useMemo(() => workRowLabel({ name: part.name, input: part.input }, summary), [part.name, part.input, summary]);
   // the list is the answer of a todo call: its raw text would say it twice
   const output = isTodoTool(part.name) && parseTodoAnswer(part.output) !== null ? "" : whole.text ?? part.output;
-  return <div className={`work-row${part.error ? " is-error" : ""}`}>
-    <button type="button" className="work-row-head" aria-expanded={open} title={narration || verb !== null ? `${part.name} · ${summary}` : undefined} onClick={() => setOpen(!open)}>
+  return <div className={`work-row${part.error ? " is-error" : ""}`} data-work-index={index}>
+    <button type="button" className="work-row-head" aria-expanded={open} title={narration || verb !== null ? `${part.name} · ${summary}` : undefined} onClick={toggle}>
       <span className="work-row-caret" aria-hidden="true">{open ? <ChevronDown /> : <ChevronRight />}</span>
       {!narration && (verb !== null ? <span className="work-row-name is-verb">{t(verb)}</span> : <span className="work-row-name">{part.name}</span>)}
       {/* the spaces are for a screen reader: the row is read as words, not "Ranbun test" */}
@@ -395,12 +393,10 @@ function WorkRow({ paneId, part, stateKey }: { paneId: string; part: ToolPartTyp
   </div>;
 }
 
-function ThinkingRow({ text, stateKey }: { text: string; stateKey: string }) {
+function ThinkingRow({ text, index, open, toggle }: { text: string; index: number; open: boolean; toggle: () => void }) {
   const t = useT();
-  const [chosen, setOpen] = useChatRowToggle(stateKey, false);
-  const open = chosen === true;
-  return <div className="work-row work-row-thinking">
-    <button type="button" className="work-row-head" aria-expanded={open} onClick={() => setOpen(!open)}>
+  return <div className="work-row work-row-thinking" data-work-index={index}>
+    <button type="button" className="work-row-head" aria-expanded={open} onClick={toggle}>
       <span className="work-row-caret" aria-hidden="true">{open ? <ChevronDown /> : <ChevronRight />}</span>
       <span className="work-row-name">{t("thinking")}</span>
     </button>
@@ -415,13 +411,28 @@ function ThinkingRow({ text, stateKey }: { text: string; stateKey: string }) {
  */
 function WorkBlockView({ paneId, parts, duration, live, waiting, defaultOpen, showThinking }: { paneId: string; parts: ConversationPart[]; duration: string | null; live: boolean; waiting: boolean; defaultOpen: boolean; showThinking: boolean }) {
   const t = useT();
+  const memory = useContext(ChatRowMemoryContext);
   const [chosenOpen, setOpen] = useChatRowToggle("work", null);
   const [earlierOpen, setEarlierOpen] = useChatRowToggle("earlier-work", false);
+  const [expandedRows, setExpandedRows] = useState(() => new Set(
+    [...(memory?.toggles ?? [])].filter(([, value]) => value === true).map(([key]) => key),
+  ));
+  const [focusedRow, setFocusedRow] = useState<number | null>(null);
+  const setRowExpanded = (key: string, expanded: boolean) => {
+    memory?.toggles.set(key, expanded);
+    setExpandedRows((previous) => {
+      const next = new Set(previous);
+      if (expanded) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  };
   const open = chosenOpen ?? defaultOpen;
   // reading or working inside the block is a choice to keep it: the fold at the end of the turn
   // must not take the rows from under the reader's focus or close the row they opened
   const keepOpen = () => { if (chosenOpen === null) setOpen(true); };
-  const { rows, earlierCount } = visibleWorkRows(parts, showThinking, live, earlierOpen === true);
+  const { rows, earlierCount } = visibleWorkRows(parts, showThinking, live, earlierOpen === true,
+    (part, index) => focusedRow === index || expandedRows.has(`${part.kind}:${index}`));
   if (rows.length === 0) return null;
   const summary = workSummary(parts);
   const failed = workFailed(parts);
@@ -437,15 +448,27 @@ function WorkBlockView({ paneId, parts, duration, live, waiting, defaultOpen, sh
     </button>
     {/* the rows open and fold at the block's measured height; folded and settled, they are not drawn */}
     <AnimatedHeight open={open} animateContent={false}>
-      <div className="work-block-rows" onFocus={keepOpen} onClick={keepOpen}>
+      <div className="work-block-rows" onFocus={(event) => {
+        keepOpen();
+        const index = event.target.closest<HTMLElement>("[data-work-index]")?.dataset.workIndex;
+        setFocusedRow(index === undefined ? null : Number(index));
+      }} onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocusedRow(null);
+      }} onClick={keepOpen}>
         {earlierCount > 0 && <button type="button" className="work-block-head" aria-expanded={earlierOpen === true} onClick={() => setEarlierOpen(!earlierOpen)}>
           <span className="work-row-caret" aria-hidden="true">{earlierOpen ? <ChevronDown /> : <ChevronRight />}</span>
           {t("Earlier work ({n})", { n: earlierCount })}
         </button>}
-        {rows.map(({ part, index }) =>
-          part.kind === "thinking" ? <ThinkingRow key={index} stateKey={`thinking:${index}`} text={part.text} />
-          : part.kind === "text" ? <div key={index} className="work-narration"><Markdown>{part.text}</Markdown></div>
-            : part.kind === "tool" ? <WorkRow key={index} stateKey={`tool:${index}`} paneId={paneId} part={part} /> : null)}
+        {rows.map(({ part, index }) => {
+          if (part.kind === "text") return <div key={index} className="work-narration" data-work-index={index}><Markdown>{part.text}</Markdown></div>;
+          if (part.kind !== "thinking" && part.kind !== "tool") return null;
+          const key = `${part.kind}:${index}`;
+          const open = expandedRows.has(key);
+          const toggle = () => setRowExpanded(key, !open);
+          return part.kind === "thinking"
+            ? <ThinkingRow key={index} index={index} text={part.text} open={open} toggle={toggle} />
+            : <WorkRow key={index} index={index} paneId={paneId} part={part} open={open} toggle={toggle} />;
+        })}
       </div>
     </AnimatedHeight>
   </section>;

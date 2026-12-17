@@ -93,6 +93,17 @@ describe("visibleWorkRows", () => {
     });
     expect(visibleWorkRows(parts, true, true, false).earlierCount).toBe(1);
   });
+
+  it("keeps rows the reader is using in order and counts only the hidden earlier work", () => {
+    const parts = Array.from({ length: 9 }, () => tool("shell"));
+    const keepVisible = (_part: unknown, index: number) => index === 0 || index === 2;
+    const collapsed = visibleWorkRows(parts, true, true, false, keepVisible);
+    expect(collapsed.rows.map(({ index }) => index)).toEqual([0, 2, 4, 5, 6, 7, 8]);
+    expect(collapsed.earlierCount).toBe(2);
+    const expanded = visibleWorkRows(parts, true, true, true, keepVisible);
+    expect(expanded.rows).toHaveLength(9);
+    expect(expanded.earlierCount).toBe(2);
+  });
 });
 
 describe("workSummary", () => {

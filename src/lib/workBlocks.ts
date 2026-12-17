@@ -47,12 +47,13 @@ export function workStartsOpen(live: boolean, parts: ConversationPart[]): boolea
   return parts.slice(after).some((part) => part.kind === "text" && part.text.trim().length > 0);
 }
 
-/** The most recent visible rows stay out while earlier work can be opened on demand. */
-export function visibleWorkRows(parts: readonly ConversationPart[], showThinking: boolean, live: boolean, earlierOpen: boolean) {
+/** Recent rows and rows the reader is using stay visible while earlier work can be opened on demand. */
+export function visibleWorkRows(parts: readonly ConversationPart[], showThinking: boolean, live: boolean, earlierOpen: boolean, keepVisible?: (part: ConversationPart, index: number) => boolean) {
   const rows = parts.map((part, index) => ({ part, index })).filter(({ part }) =>
     part.kind === "tool" || part.kind === "text" || (showThinking && part.kind === "thinking"));
-  const earlierCount = live ? Math.max(0, rows.length - 5) : 0;
-  return { rows: earlierOpen ? rows : rows.slice(earlierCount), earlierCount };
+  if (!live || rows.length <= 5) return { rows, earlierCount: 0 };
+  const visible = rows.filter(({ part, index }, position) => position >= rows.length - 5 || keepVisible?.(part, index));
+  return { rows: earlierOpen ? rows : visible, earlierCount: rows.length - visible.length };
 }
 
 type WorkCategory = "edit" | "read" | "command" | "other";

@@ -281,9 +281,10 @@ export function PaneTerminal({
   const observeRef = useRef(false);
   // a mirrored pane (no terminal attach on its PC): the grid is the pane's own in herdr, adopted like an observer's
   const fixedGridRef = useRef(false);
-  // A mirror's pinch caps its local auto-fit and lasts until the pane changes.
-  const fixedFontLimitRef = useRef<number | undefined>(undefined);
+  // A mirror uses the pinched size until the pane changes.
+  const mirrorFontRef = useRef<number | undefined>(undefined);
   const fitFixedFontRef = useRef<() => void>(() => {});
+  const discardMirrorPinchRef = useRef<() => void>(() => {});
   const mirroredRef = useRef(mirrored); mirroredRef.current = mirrored;
   // the pty's grid as the server last said it for this pane (pane-geometry), whoever set it
   const sharedGridRef = useRef<{ cols: number; rows: number } | null>(null);
@@ -601,6 +602,10 @@ export function PaneTerminal({
     term.open(host);
     const fitFixedFont = (): void => {
       if (!fixedGridRef.current || observeRef.current || chatViewRef.current || !shownRef.current || !host.clientWidth || !host.clientHeight) return;
+      if (mirrorFontRef.current !== undefined) {
+        term.options.fontSize = mirrorFontRef.current;
+        return;
+      }
       const element = term.element;
       const screen = element?.querySelector<HTMLElement>(".xterm-screen");
       if (!element || !screen) return;
@@ -615,10 +620,24 @@ export function PaneTerminal({
         const height = parseFloat(screen.style.height);
         if (!(width > 0 && height > 0)) return null;
         return width + horizontal <= host.clientWidth && height + vertical <= host.clientHeight;
-      }, fixedFontLimitRef.current);
+      });
       term.options.fontSize = size ?? previous;
     };
     fitFixedFontRef.current = fitFixedFont;
+    let pinch: { first: number; second: number; startSize: number; startDistance: number; size: number; fixed: boolean; previousMirrorFont?: number } | null = null;
+    let pinchWatchPending = false;
+    const hidePinchBadge = (): void => {
+      if (pinchBadgeRef.current) pinchBadgeRef.current.hidden = true;
+    };
+    const discardMirrorPinch = (): void => {
+      if (!pinch?.fixed) return;
+      pinch = null;
+      hidePinchBadge();
+    };
+    discardMirrorPinchRef.current = () => {
+      discardMirrorPinch();
+      pinchWatchPending = false;
+    };
     let compositionEndTimer: number | null = null;
     compositionCommitPendingRef.current = false;
     const compositionStart = () => {
@@ -1203,7 +1222,13 @@ export function PaneTerminal({
         const nowObserving = message.mode === "observe";
         observeRef.current = nowObserving;
         // no fit runs while observing: a font shrunk for this client's own grid would stay
-        if (nowObserving) term.options.fontSize = baseFontRef.current;
+        if (nowObserving) {
+          if (pinch?.fixed) {
+            mirrorFontRef.current = pinch.previousMirrorFont;
+            discardMirrorPinch();
+          }
+          term.options.fontSize = baseFontRef.current;
+        }
         setObserving(nowObserving);
         term.options.disableStdin = nowObserving || heldRef.current;
         onRoleAckRef.current?.(message.mode);
@@ -1558,23 +1583,18 @@ export function PaneTerminal({
     // a wheel at the cell under it (without one, every report said row 1, column 1).
     // An adopted grid has no history to send a wheel to (an observer's reports are dropped, a
     // mirror reports nothing): there the drag pans the mount, both ways, to the cells past its edge.
-    // Two fingers pinch the font size: the font follows them locally, and the shared pty resizes once when one lifts.
+    // Two fingers pinch the font size locally. A pane driving the shared pty resizes it once when one finger lifts.
     let touchX = 0;
     let touchY = 0;
     /** finger travel of this gesture not yet sent as a wheel report */
     let touchPixels = 0;
     let tracking = false;
-    let pinch: { first: number; second: number; startSize: number; startDistance: number; size: number; fixed: boolean; fontLimit?: number } | null = null;
     // from a second finger until every finger lifts: the stroke is a pinch, never a scroll
     let pinchStroke = false;
-    let pinchWatchPending = false;
     const spread = (a: Touch, b: Touch): number => Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY);
-    const hidePinchBadge = (): void => {
-      if (pinchBadgeRef.current) pinchBadgeRef.current.hidden = true;
-    };
     const applyLiveFont = (size: number): void => {
       if (pinch?.fixed) {
-        fixedFontLimitRef.current = size;
+        mirrorFontRef.current = size;
         fitFixedFont();
         return;
       }
@@ -1592,9 +1612,9 @@ export function PaneTerminal({
     };
     const finishPinch = (save: boolean): void => {
       const finished = pinch;
-      if (finished && (!save || (finished.fixed ? term.options.fontSize : finished.size) === finished.startSize)) {
+      if (finished && (!save || finished.size === finished.startSize)) {
         if (finished.fixed) {
-          fixedFontLimitRef.current = finished.fontLimit;
+          mirrorFontRef.current = finished.previousMirrorFont;
           fitFixedFont();
         } else applyLiveFont(finished.startSize);
       }
@@ -1636,7 +1656,7 @@ export function PaneTerminal({
             spread(a, b) <= 0) return;
         const fixed = fixedGridRef.current && !observeRef.current;
         const startSize = (fixed ? term.options.fontSize : undefined) ?? baseFontRef.current;
-        pinch = { first: a.identifier, second: b.identifier, startSize, startDistance: spread(a, b), size: startSize, fixed, fontLimit: fixedFontLimitRef.current };
+        pinch = { first: a.identifier, second: b.identifier, startSize, startDistance: spread(a, b), size: startSize, fixed, previousMirrorFont: mirrorFontRef.current };
         if (pinchBadgeRef.current) {
           pinchBadgeRef.current.textContent = `${startSize}px`;
           pinchBadgeRef.current.hidden = false;
@@ -1992,6 +2012,7 @@ export function PaneTerminal({
       keyboardHoldsRef.current = () => false;
       fittedRef.current = () => {};
       fitFixedFontRef.current = () => {};
+      discardMirrorPinchRef.current = () => {};
       deferAttachRef.current = () => false;
       offBeforeReplay();
       onWatchedResize.dispose();
@@ -2188,9 +2209,12 @@ export function PaneTerminal({
     stalledRef.current = false;
     setHeld(false);
     setUnsupported(false);
-    if (fixedGridRef.current && !observeRef.current) term.options.fontSize = baseFontRef.current;
+    if (fixedGridRef.current) {
+      discardMirrorPinchRef.current();
+      term.options.fontSize = baseFontRef.current;
+    }
     fixedGridRef.current = false;
-    fixedFontLimitRef.current = undefined;
+    mirrorFontRef.current = undefined;
     sharedGridRef.current = null;
     // the next pane's grid is this browser's again unless it says otherwise (pane-geometry)
     hostRef.current?.toggleAttribute("data-adopted-grid", observeRef.current);

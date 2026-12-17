@@ -20,6 +20,7 @@
     "scripts/chat-fallback-fixture.tsx",
     "scripts/chat-virtual-fixture.tsx",
     "scripts/chat-virtual-browser-qa.ts",
+    "scripts/mirror-live-work-regression.ts",
     "scripts/grok-chat-browser-qa.ts",
     "scripts/gjc-status-browser-regression.ts",
     "scripts/file-preview-text-browser-qa.ts",
