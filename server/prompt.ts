@@ -2928,6 +2928,19 @@ function claudeInputBox(screen: string): { plain: string[]; raw: string[] } | "c
   return { plain: plain.slice(start + 1, end), raw: raw.slice(start + 1, end) };
 }
 
+/**
+ * The live input box (claudeInputBox: its rows, or "clipped") and the plain rows drawn under its
+ * bottom rule (Claude's footer, or whatever followed it on the screen). null without a rule.
+ */
+export function claudeInputBoxLayout(screen: string): { box: string[] | "clipped"; below: string[] } | null {
+  const box = claudeInputBox(screen);
+  if (box === null) return null;
+  const plain = screen.split("\n").map((line) => line.replace(/\r$/, "").replace(ANSI_RE, "").replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "").trimEnd());
+  let end = plain.length - 1;
+  while (end >= 0 && !(SOLID_RULE_RE.test(plain[end]!.trim()) || BOX_LABELED_RULE_RE.test(plain[end]!.trim()))) end--;
+  return { box: box === "clipped" ? box : box.plain, below: plain.slice(end + 1) };
+}
+
 /** Claude's new-session tip as a whole input row: `Try "how does <filepath> work?"`. */
 const CLAUDE_TIP_ROW_RE = /^Try "[^"]+"$/;
 

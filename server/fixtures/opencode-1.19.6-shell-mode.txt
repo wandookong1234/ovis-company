@@ -1,0 +1,40 @@
+
+  ┃
+  ┃  QA첫 질문
+  ┃
+
+     로컬 답변 표식.
+
+     ▣  Build · GLM NoLimit · 645ms
+
+  ┃
+  ┃  QA느리게 답해
+  ┃
+
+     + Thought: 3.9s
+
+     ▣  Build · GLM NoLimit · interrupted
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ┃
+  ┃
+  ┃
+  ┃  Shell
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   /tmp/fixture-00/x/0000000000000/scratchpad/twfix4/live/project              esc exit shell mode
+

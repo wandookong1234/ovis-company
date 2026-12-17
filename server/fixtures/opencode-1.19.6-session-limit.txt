@@ -1,0 +1,40 @@
+
+  ┃
+  ┃  QA첫 질문
+  ┃
+
+     로컬 답변 표식.
+
+     ▣  Build · GLM Limit · 653ms
+
+  ┃
+  ┃  QA느리게 답해
+  ┃
+
+     + Thought: 3.9s
+
+     ▣  Build · GLM Limit · interrupted
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ┃
+  ┃
+  ┃
+  ┃  Build · GLM Limit TW QA local
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   /tmp/fixture-00/x/0000000000000/scratchpad/twfix4/live/project     12.3K (10%)  ctrl+p commands
+

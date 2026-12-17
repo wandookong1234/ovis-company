@@ -1,0 +1,50 @@
+
+  ┃                                                                                                                                                             로컬 답변 표식.
+  ┃  QA첫 질문
+  ┃                                                                                                                                                             Context
+                                                                                                                                                                12,300 tokens
+     로컬 답변 표식.                                                                                                                                            0% used
+                                                                                                                                                                $12.60 spent
+     ▣  Build · GLM NoLimit · 645ms
+                                                                                                                                                                LSP
+                                                                                                                                                                LSPs are disabled
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ┃
+  ┃
+  ┃                                                                                                                                                             /tmp/fixture-00/x/0000000000000/
+  ┃  Build · GLM NoLimit TW QA local                                                                                                                            scratchpad/twfix4/live/project
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   /tmp/fixture-00/x/0000000000000/scratchpad/twfix4/live/project                                                            12.3K · $12.60  ctrl+p commands    • OpenCode 1.19.6
+

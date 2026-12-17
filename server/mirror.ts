@@ -29,6 +29,15 @@ export const MIRROR_QUIET_MS = 1000;
 export const MIRROR_SIZE_MS = 2000;
 /** reads in a row that herdr did not answer before the mirror ends as a terminal would */
 const MIRROR_FAILURES = 10;
+/**
+ * A read herdr did not answer in time, or a connect it refused, is a busy PC more often than a
+ * herdr that went away: the pane is taken for unavailable once this many come in a row, or once
+ * they have lasted MIRROR_TRANSIENT_MS.
+ */
+export const MIRROR_TRANSIENT_FAILURES = 3;
+export const MIRROR_TRANSIENT_MS = 1000;
+/** how long a pane herdr knows but has not restored a screen for is waited for, at most */
+export const MIRROR_RESTORE_WAIT_MS = 30_000;
 
 export interface MirrorOptions {
   /** the pane's visible screen with its escape sequences */
@@ -37,10 +46,17 @@ export interface MirrorOptions {
   write: (data: string) => Promise<unknown>;
   onData: (data: string) => void;
   onExit: (code: number | null) => void;
-  /** Keep reading this pane while herdr is unreachable, reporting loss and recovery once. */
+  /**
+   * Keep reading this pane while herdr is unreachable, reporting loss and recovery once. Recovery
+   * is reported only once the screen read then went out to the clients.
+   */
   onAvailability?: (available: boolean) => void;
+  /** the first read herdr failed in a row, before it counts as a loss: what waited to be typed is stale */
+  onInterrupted?: () => void;
   /** A server that restarted may begin answering before it has restored this pane. */
   restoreMs?: number;
+  /** how long a pane whose screen is restoring (`pane_restoring`) is waited for; MIRROR_RESTORE_WAIT_MS */
+  restoreWaitMs?: number;
   /** the grid the mirror starts on, and the pane's grid now (null when herdr's layout has none for it) */
   cols: number;
   rows: number;
@@ -108,6 +124,12 @@ export class MirrorSession {
   private wholeAt = 0;
   private reading = false;
   private missingSince: number | null = null;
+  /** when the read first answered that the pane's screen is restoring, in this restore */
+  private restoringSince: number | null = null;
+  /** when the reads in a row that failed began */
+  private failingSince: number | null = null;
+  /** the loss was reported (onAvailability(false)) and its recovery not yet */
+  private unavailable = false;
   /** something was typed while a read was on its way: the next read follows at once */
   private poked = false;
   /** a read for an echo is already on the timer: more typing does not put it off */
@@ -172,17 +194,28 @@ export class MirrorSession {
       // not answer at all gets a few more tries first.
       const code = error instanceof HerdrError ? error.code : null;
       const transient = code === "connect_failed" || code === "timeout";
-      const unavailable = transient || code === "server_unavailable" || code === "closed" || code === "socket_error";
-      if (unavailable) this.missingSince = null;
-      const restoring = code === "pane_not_found" && this.options.restoreMs !== undefined
-        && Date.now() - (this.missingSince ??= Date.now()) < this.options.restoreMs;
-      if ((unavailable || restoring) && this.options.onAvailability) {
+      const unreachable = transient || code === "server_unavailable" || code === "closed" || code === "socket_error";
+      const now = Date.now();
+      // a herdr that went away restores the pane anew when it is back; a pane it knows is not missing
+      if (unreachable) { this.missingSince = null; this.restoringSince = null; }
+      if (code === "pane_restoring") this.missingSince = null;
+      const restoring = (code === "pane_not_found" && this.options.restoreMs !== undefined
+        && now - (this.missingSince ??= now) < this.options.restoreMs)
+        || (code === "pane_restoring" && now - (this.restoringSince ??= now) < (this.options.restoreWaitMs ?? MIRROR_RESTORE_WAIT_MS));
+      if ((unreachable || restoring) && this.options.onAvailability) {
         if (this.failures++ === 0) {
+          this.failingSince = now;
+          this.options.onInterrupted?.();
+        }
+        if (!this.unavailable && (!transient || this.failures >= MIRROR_TRANSIENT_FAILURES
+          || now - this.failingSince! >= MIRROR_TRANSIENT_MS)) {
+          this.unavailable = true;
           this.screen = null;
           this.sent = null;
           this.options.onAvailability(false);
         }
-        this.timer = setTimeout(() => void this.tick(), idle);
+        // a read that may only have been slow is tried again soon, not at the idle pace
+        this.timer = setTimeout(() => void this.tick(), this.unavailable ? idle : active);
         return;
       }
       const gone = error instanceof HerdrError && !transient;
@@ -198,11 +231,11 @@ export class MirrorSession {
     this.reading = false;
     if (this.closed) return;
     this.missingSince = null;
+    this.restoringSince = null;
+    this.failures = 0;
+    this.failingSince = null;
     const changed = this.flush();
-    if (this.failures > 0) {
-      this.failures = 0;
-      this.options.onAvailability?.(true);
-    }
+    this.recovered();
     this.delay = changed ? active : Math.min(idle, Math.ceil(this.delay * 1.5));
     // by the clock, not by how far the reads have relaxed: keys that change nothing keep the reads fast
     if (changed) this.changedAt = Date.now();
@@ -215,6 +248,13 @@ export class MirrorSession {
       return;
     }
     this.timer = setTimeout(() => void this.tick(), this.delay);
+  }
+
+  /** A loss ends once the clients have the screen read since: input is ready only over what they see. */
+  private recovered(): void {
+    if (!this.unavailable || this.sent === null || this.sent !== this.screen) return;
+    this.unavailable = false;
+    this.options.onAvailability?.(true);
   }
 
   /** Sends the screen if it is not the one last sent: its changed rows, or all of it when a client's screen cannot be built on. */
@@ -283,6 +323,7 @@ export class MirrorSession {
     if (!this.paused || this.closed) return;
     this.paused = false;
     this.flush();
+    if (this.screen !== null) this.recovered();
   }
 
   kill(): void {

@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import type { Server, ServerWebSocket, Socket, SocketOptions } from "bun";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as checkedFs from "./company-fs.ts";
@@ -22,7 +22,7 @@ function request(path: string, method = "GET", headers?: HeadersInit, body?: unk
   });
 }
 
-function companyBridge(submitDelayMs = 0) {
+function companyBridge(submitDelayMs = 0, extra: Partial<Parameters<typeof createServer>[0]> = {}) {
   const stateDir = mkdtempSync(join(tmpdir(), "ovis-company-regression-"));
   const previousMode = process.env["HERDR_WEB_LOCAL_ONLY"];
   const previousSocket = process.env["HERDR_SOCKET"];
@@ -36,11 +36,18 @@ function companyBridge(submitDelayMs = 0) {
   let terminalId = "fixture-terminal";
   let agentSession: string | undefined;
   let paneUnavailable = false;
+  /** every herdr call is answered with this error: a herdr restarting, or a pane it lost */
+  let herdrError: string | null = null;
+  /** pane.read alone is answered with this error */
+  let readError: string | null = null;
   let screen = "";
   let cwd = stateDir;
   const calls: { method: string; params: Record<string, unknown> }[] = [];
   const closes: number[] = [];
   const messages: ServerMessage[] = [];
+  /** the socket the next upgrade opens reports here: the first one's are `messages` */
+  let sink = messages;
+  let main: ServerWebSocket<unknown>;
   const input = Promise.withResolvers<void>();
   const reply = Promise.withResolvers<void>();
   const beforeWrite = Promise.withResolvers<void>();
@@ -53,12 +60,14 @@ function companyBridge(submitDelayMs = 0) {
     timeout() {},
     stop() {},
     upgrade(_request: Request, options: { data: unknown }) {
-      ws = {
+      const target = sink;
+      const socket = {
         data: options.data,
         getBufferedAmount: () => 0,
-        send(data: string) { messages.push(JSON.parse(data) as ServerMessage); return 1; },
-        close(code: number) { closes.push(code); listener.websocket!.close?.(ws, code, ""); },
+        send(data: string) { target.push(JSON.parse(data) as ServerMessage); return 1; },
+        close(code: number) { closes.push(code); listener.websocket!.close?.(socket, code, ""); },
       } as unknown as ServerWebSocket<unknown>;
+      ws = socket;
       return true;
     },
   } as unknown as Server<unknown>;
@@ -87,8 +96,10 @@ function companyBridge(submitDelayMs = 0) {
           "pane.process_info": { process_info: { foreground_processes: [] } },
           "ping": { version: "fixture", protocol: 1 },
         };
-        const answer = call.method === "pane.get" && paneUnavailable
-          ? { error: { code: "pane_not_found" } } : { result: values[call.method] ?? {} };
+        const answer = herdrError ? { error: { code: herdrError } }
+          : call.method === "pane.read" && readError ? { error: { code: readError } }
+          : call.method === "pane.get" && paneUnavailable
+            ? { error: { code: "pane_not_found" } } : { result: values[call.method] ?? {} };
         const send = () => options.socket.data?.(socket, Buffer.from(JSON.stringify({ id: call.id, ...answer }) + "\n"));
         if (call.method === "pane.send_text") {
           input.resolve();
@@ -108,7 +119,7 @@ function companyBridge(submitDelayMs = 0) {
   // No real listener or herdr socket is opened.
   const instance = createServer({
     stateDir, hostname: "127.0.0.1", port: 0, companyLaunchToken: token,
-    terminalAttach: false, sidecar: false, submitDelayMs,
+    terminalAttach: false, sidecar: false, submitDelayMs, ...extra,
   });
 
   async function fetch(req: Request): Promise<Response> {
@@ -122,6 +133,9 @@ function companyBridge(submitDelayMs = 0) {
     setTerminal(id: string) { terminalId = id; },
     setAgentSession(id?: string) { agentSession = id; },
     losePaneRead() { paneUnavailable = true; },
+    /** herdr answers every call with `code` (null: herdr answers again) */
+    failHerdr(code: string | null) { herdrError = code; },
+    failRead(code: string | null) { readError = code; },
     setPane(kind: string, text: string, path = stateDir, status: AgentStatus = "idle") {
       agent = kind; screen = text; cwd = path; agentStatus = status;
     },
@@ -133,10 +147,21 @@ function companyBridge(submitDelayMs = 0) {
     },
     async open(session: string) {
       await fetch(request("/ws", "GET", { "sec-websocket-protocol": `ovis-company, ${session}` }));
+      main = ws;
       await listener.websocket!.open?.(ws);
     },
+    /** a second signed-in tab: its own socket and the frames it hears */
+    async openSecond(session: string) {
+      const own: ServerMessage[] = [];
+      sink = own;
+      await fetch(request("/ws", "GET", { "sec-websocket-protocol": `ovis-company, ${session}` }));
+      sink = messages;
+      const socket = ws;
+      await listener.websocket!.open?.(socket);
+      return { messages: own, send: (message: ClientMessage) => listener.websocket!.message(socket, JSON.stringify(message)) };
+    },
     send(message: ClientMessage) {
-      return listener.websocket!.message(ws, JSON.stringify(message));
+      return listener.websocket!.message(main, JSON.stringify(message));
     },
     stop() {
       reply.resolve();
@@ -354,6 +379,144 @@ test("company mirrored secret stops after typing when the terminal changes", asy
     await send;
     expect(writes(bridge)).toEqual(["pane.send_text"]);
     expect(bridge.messages).toContainEqual(expect.objectContaining({ type: "secret-result", id: 1, ok: false }));
+  } finally { bridge.stop(); }
+});
+
+async function until(check: () => boolean, label: string, ms = 5000): Promise<void> {
+  for (const deadline = Date.now() + ms; !check();) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
+    await Bun.sleep(10);
+  }
+}
+const frames = (messages: ServerMessage[], type: ServerMessage["type"]) => messages.filter((message) => message.type === type);
+const sentTexts = (bridge: ReturnType<typeof companyBridge>) =>
+  bridge.calls.filter(({ method }) => method === "pane.send_text").map(({ params }) => params.text);
+
+test("company typing and keys that waited across a herdr restart never reach the restored terminal", async () => {
+  const bridge = companyBridge();
+  try {
+    await bridge.open(await bridge.login());
+    bridge.setPane("opencode", openCodeInput);
+    await bridge.send({ type: "attach", pane_id: paneId, cols: 80, rows: 24 });
+    await until(() => frames(bridge.messages, "input-ready").length === 1, "the mirror's input");
+    void bridge.send({ type: "input", pane_id: paneId, text: "a" });
+    await bridge.input.promise;
+    // behind the typing herdr has not answered yet
+    void bridge.send({ type: "input", pane_id: paneId, text: "DANGEROUS_AFTER_RESTART" });
+    const keys = bridge.send({ type: "keys", pane_id: paneId, keys: ["Enter"] });
+    bridge.failHerdr("connect_failed");
+    await until(() => frames(bridge.messages, "pty-exit").length === 1, "the loss");
+    bridge.setTerminal("term-2-new-shell");
+    bridge.failHerdr(null);
+    await until(() => frames(bridge.messages, "input-ready").length === 2, "the recovery");
+    bridge.reply.resolve();
+    await keys;
+    await until(() => bridge.messages.filter((m) => m.type === "error" && m.code === "input_failed").length === 2, "both refusals");
+    expect(writes(bridge)).toEqual(["pane.send_text"]);
+    expect(sentTexts(bridge)).toEqual(["a"]);
+  } finally { bridge.stop(); }
+});
+
+test("company mirror tells a tab that joins while herdr restores the pane, and every tab when it ends", async () => {
+  const bridge = companyBridge(0, { attachRelookupForMs: 50 });
+  try {
+    const session = await bridge.login();
+    await bridge.open(session);
+    bridge.setPane("opencode", openCodeInput);
+    await bridge.send({ type: "attach", pane_id: paneId, cols: 80, rows: 24 });
+    await until(() => frames(bridge.messages, "input-ready").length === 1, "the mirror's input");
+    bridge.failHerdr("server_unavailable");
+    await until(() => frames(bridge.messages, "pty-exit").length === 1, "the loss");
+    const second = await bridge.openSecond(session);
+    await second.send({ type: "attach", pane_id: paneId, cols: 80, rows: 24 });
+    expect(frames(second.messages, "pty-exit")).toHaveLength(1);
+    expect(frames(second.messages, "input-ready")).toHaveLength(0);
+    // herdr is back, and the pane is not
+    bridge.failHerdr("pane_not_found");
+    await until(() => frames(second.messages, "pty-exit").length === 2, "the end");
+    expect(frames(bridge.messages, "pty-exit")).toHaveLength(2);
+  } finally { bridge.stop(); }
+});
+
+test("company mirror ends a pane whose screen herdr never restores", async () => {
+  const bridge = companyBridge(0, { mirrorRestoreWaitMs: 100 });
+  try {
+    await bridge.open(await bridge.login());
+    bridge.setPane("opencode", openCodeInput);
+    await bridge.send({ type: "attach", pane_id: paneId, cols: 80, rows: 24 });
+    await until(() => frames(bridge.messages, "input-ready").length === 1, "the mirror's input");
+    // pane.get still finds the pane, without a restore error: herdr is restoring it
+    bridge.failRead("pane_not_found");
+    await until(() => frames(bridge.messages, "pty-exit").length === 2, "the end");
+  } finally { bridge.stop(); }
+});
+
+test("company chat sends nothing into a shell under a Claude box left on the screen", async () => {
+  const bridge = companyBridge();
+  try {
+    await bridge.open(await bridge.login());
+    const rule = "─".repeat(40);
+    bridge.setPane("claude", `${rule}\n❯ \n${rule}\nPS C:\\Users\\dev> `);
+    bridge.setAgentSession("unchanged");
+    bridge.reply.resolve();
+    await bridge.send(submit(1, false));
+    await bridge.send({ ...submit(2, false), text: "", payload: "" });
+    expect(writes(bridge)).toEqual([]);
+    for (const id of [1, 2]) {
+      expect(bridge.messages).toContainEqual(expect.objectContaining({ type: "submit-result", id, ok: false, code: "agent_not_ready" }));
+    }
+  } finally { bridge.stop(); }
+});
+
+test("company chat presses Enter for a message Codex shows on several rows", async () => {
+  const bridge = companyBridge();
+  try {
+    await bridge.open(await bridge.login());
+    bridge.setPane("codex", "› Ask Codex to do anything\n\n  gpt-5.1 high · 100% context left\n");
+    const send = bridge.send({ ...submit(1, false), text: "line 1\nline 2", payload: "line 1\nline 2" });
+    await bridge.input.promise;
+    bridge.setPane("codex", "› line 1\n  line 2\n\n  gpt-5.1 high · 100% context left\n");
+    bridge.reply.resolve();
+    await send;
+    expect(writes(bridge)).toEqual(["pane.send_text", "pane.send_keys"]);
+    expect(bridge.messages).toContainEqual(expect.objectContaining({ type: "submit-result", id: 1, ok: true }));
+  } finally { bridge.stop(); }
+});
+
+test("company chat sends to OpenCode after an answer from a model without a context limit, and Stops it", async () => {
+  const bridge = companyBridge();
+  try {
+    await bridge.open(await bridge.login());
+    const screen = readFileSync(join(import.meta.dir, "fixtures", "opencode-1.19.6-session-cost-sidebar.txt"), "utf8");
+    bridge.setPane("opencode", screen);
+    bridge.reply.resolve();
+    await bridge.send(submit(1, false));
+    expect(bridge.messages).toContainEqual(expect.objectContaining({ type: "submit-result", id: 1, ok: true }));
+    bridge.setPane("opencode", readFileSync(join(import.meta.dir, "fixtures", "opencode-1.19.6-working-interrupt.txt"), "utf8"), undefined, "working");
+    await bridge.send({ type: "input", pane_id: paneId, text: "\u001b", stop: true });
+    await until(() => sentTexts(bridge).length === 2, "the Stop");
+    expect(sentTexts(bridge).at(-1)).toBe("\u001b");
+  } finally { bridge.stop(); }
+});
+
+test("company Stop needs the agent's target, not its input box", async () => {
+  const bridge = companyBridge();
+  try {
+    await bridge.open(await bridge.login());
+    bridge.reply.resolve();
+    // an agent whose screen shows no input box (a layout this check does not know): Esc still goes
+    bridge.setPane("opencode", "  working on it…\n", undefined, "working");
+    await bridge.send({ type: "input", pane_id: paneId, text: "\u001b", stop: true });
+    await until(() => sentTexts(bridge).length === 1, "the Stop");
+    // no agent on the pane: nothing goes
+    bridge.setPane("", "fixture@host:~$ ", undefined, "unknown");
+    await bridge.send({ type: "input", pane_id: paneId, text: "\u001b", stop: true });
+    await until(() => bridge.messages.some((m) => m.type === "error" && m.code === "agent_not_ready"), "the refusal");
+    // an open question keeps its own rule
+    bridge.setPane("opencode", "question", undefined, "blocked");
+    await bridge.send({ type: "input", pane_id: paneId, text: "\u001b", stop: true });
+    await until(() => bridge.messages.some((m) => m.type === "error" && m.code === "agent_blocked"), "the question's refusal");
+    expect(sentTexts(bridge)).toEqual(["\u001b"]);
   } finally { bridge.stop(); }
 });
 

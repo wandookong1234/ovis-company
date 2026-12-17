@@ -99,7 +99,7 @@ import { PtySession } from "./pty/session.ts";
 import { PaneWatch } from "./watch.ts";
 import { AttachOutputTail, AttachStartupProbes, isTakeoverExit } from "./attach-output.ts";
 import { attachableIdentity, sidecarAvailable } from "./pty/sidecar.ts";
-import { MirrorSession } from "./mirror.ts";
+import { MIRROR_RESTORE_WAIT_MS, MirrorSession } from "./mirror.ts";
 import { mirrorInput } from "./mirror-input.ts";
 import { PendingInputs, PendingInputError, samePendingIdentity, type PendingIdentity, type PendingRecord } from "./pending-input.ts";
 import { processStartedAt } from "./process-start.ts";
@@ -418,6 +418,12 @@ interface PaneAttachment {
   takeOver?: (client: Client) => void;
   /** the next look for the terminal a pane lives on after herdr ended its attach; a closed attachment cancels it */
   relookup?: ReturnType<typeof setTimeout>;
+  /**
+   * A company mirror's input generation: it moves on when herdr stops answering for the pane and
+   * again when the pane comes back, so typing, keys and secrets that waited across a herdr restart
+   * never reach the terminal the restored pane runs now.
+   */
+  generation: number;
 }
 
 function send(client: Client, message: ServerMessage): number {
@@ -507,6 +513,8 @@ export function createServer(
     attachHeldRetryMs?: number;
     /** ATTACH_RELOOKUP_FOR_MS; tests shorten it */
     attachRelookupForMs?: number;
+    /** MIRROR_RESTORE_WAIT_MS; tests shorten it */
+    mirrorRestoreWaitMs?: number;
     /** ATTACH_HOLD_MS; a test lengthens it so an attach's exit always comes before its hold ends */
     attachHoldMs?: number;
     /** whether herdr can `terminal attach`; unset, its ping says, and this runtime's PTY sidecar has to be runnable. Tests give a Windows herdr's answer, at once or as late as a ping's. */
@@ -585,7 +593,7 @@ export function createServer(
   /** panes whose last pty keystroke ended in an ESC, which herdr holds ~150ms: a key waits TYPED_SETTLE_MS there */
   const typedEscape = new Set<string>();
   /** per pane, the WS keys still waiting at the tail of the pane's queue: later keys of the same sender join them */
-  const waitingKeys = new Map<string, { keys: string[]; client: unknown; origin: unknown; pty: unknown; claim: unknown; roles: number; run: Promise<unknown> | null; sent: boolean }>();
+  const waitingKeys = new Map<string, { keys: string[]; client: unknown; origin: unknown; pty: unknown; claim: unknown; roles: number; generation: number | undefined; run: Promise<unknown> | null; sent: boolean }>();
   /** paired devices (server/devices.ts) and the PC's Tailscale login: the two ways in besides the token and this PC itself */
   const devices = companyMode ? null : new DeviceStore(stateDir);
   const preferences = new PreferenceStore(stateDir);
@@ -844,7 +852,7 @@ export function createServer(
           if (!await blockedOnlyByCodexQueue(paneId)) throw new HerdrError("agent_blocked", "The terminal is waiting for an answer");
           assertCompanyInputTarget(beforePaste, await paneGet(paneId));
         }
-        if (!fromTerminal) await requireCompanyChatInput(current);
+        if (!fromTerminal) await requireCompanyChatInput(current, undefined, { afterPaste: companyPasted });
         inTime();
       }
       await paneSendKeys(paneId, ["Enter"], undefined, companyMode ? allowed : undefined);
@@ -889,12 +897,21 @@ export function createServer(
     agent: pane.agent ?? pane.agent_session?.agent ?? null, terminalId: pane.terminal_id,
     session: pane.agent_session ? `${pane.agent_session.kind}:${pane.agent_session.source}:${pane.agent_session.value}` : null,
   });
-  async function requireCompanyChatInput(pane: HerdrPane, screen?: string): Promise<void> {
+  /**
+   * The company chat writes only into an agent's live input box on the same pane, terminal and
+   * agent session. `afterPaste`: the check before Enter, over the chat's own paste. `stop`: the
+   * composer's Stop, a lone Esc that no shell runs, checks the target and an open question only.
+   */
+  async function requireCompanyChatInput(pane: HerdrPane, screen?: string, check: { afterPaste?: boolean; stop?: boolean } = {}): Promise<void> {
     const agent = pendingIdentity(pane).agent;
     const notReady = () => new HerdrError("agent_not_ready", COMPANY_CHAT_NOT_READY);
     if (!agent) throw notReady();
     const text = screen ?? (await paneRead({ paneId: pane.pane_id, source: "detection", format: "text" })).text;
-    if (!companyChatInputVisible(agent, text)) throw notReady();
+    if (!check.stop && !companyChatInputVisible(agent, text, { afterPaste: check.afterPaste === true })) throw notReady();
+    // a Stop on an agent waiting for an answer it cannot be shown would dismiss the question
+    if (check.stop && pane.agent_status === "blocked" && !await blockedOnlyByCodexQueue(pane.pane_id)) {
+      throw new HerdrError("agent_blocked", "The terminal is waiting for an answer");
+    }
     if (secretPrompt(text, attachments.get(pane.pane_id)?.cols) !== null
       || parseInteractivePrompt(agent, text) !== null || modelListWaits(agent, text)) {
       throw new HerdrError("agent_blocked", "The terminal is waiting for an answer");
@@ -1114,7 +1131,7 @@ export function createServer(
       const currentPane = beforePaste ? await paneGet(paneId) : beforeEnter.pane;
       if (beforePaste) {
         assertCompanyInputTarget(beforePaste, currentPane);
-        await requireCompanyChatInput(currentPane);
+        await requireCompanyChatInput(currentPane, undefined, { afterPaste: true });
       }
       const working = beforeEnter.working || currentPane.agent_status === "working";
       if (automatic && working) throw new HerdrError("pending_wait", "The agent started another turn before this queued message could be committed");
@@ -1437,6 +1454,7 @@ export function createServer(
       replay: new ReplayBuffer(MAX_REPLAY_BYTES),
       stalled: new Map(),
       grids: new Map(),
+      generation: 0,
     };
     attachments.set(paneId, attachment);
 
@@ -1463,7 +1481,7 @@ export function createServer(
             // During restore herdr can know the pane before its terminal has a readable screen.
             const pane = await paneGet(paneId);
             if (pane.restore_error) throw new HerdrError("pane_not_restored", pane.restore_error);
-            throw new HerdrError("server_unavailable", "The pane's screen is still restoring");
+            throw new HerdrError("pane_restoring", "The pane's screen is still restoring");
           }
         },
         write: (data) => paneSendText(paneId, data),
@@ -1472,8 +1490,11 @@ export function createServer(
           for (const client of attachment.clients) sendOutput(client, paneId, frame);
           reconcileOutput(paneId);
         },
-        ...(companyMode ? { restoreMs: relookupFor, onAvailability: (available: boolean) => {
+        ...(companyMode ? { restoreMs: relookupFor, restoreWaitMs: options.mirrorRestoreWaitMs ?? MIRROR_RESTORE_WAIT_MS, onInterrupted: () => {
+          if (attachments.get(paneId) === attachment) attachment.generation += 1;
+        }, onAvailability: (available: boolean) => {
           if (attachments.get(paneId) !== attachment) return;
+          attachment.generation += 1;
           attachment.ready = available;
           if (available) {
             broadcast(paneId, { type: "input-ready", pane_id: paneId });
@@ -1484,7 +1505,10 @@ export function createServer(
         } } : {}),
         onExit: (code) => {
           if (attachments.get(paneId) !== attachment) return;
-          if (attachment.ready) broadcast(paneId, { type: "pty-exit", pane_id: paneId, code });
+          attachment.generation += 1;
+          // every client hears the end, one that joined while the pane was being restored too
+          // (a client told twice already shows the end)
+          broadcast(paneId, { type: "pty-exit", pane_id: paneId, code });
           closeAttachment(paneId);
         },
       });
@@ -3222,6 +3246,8 @@ export function createServer(
               reconcileOutput(message.pane_id);
               if (client.data.closing) break;
               if (attachment.ready && !attachment.held) send(client, { type: "input-ready", pane_id: message.pane_id });
+              // a company mirror waiting for herdr to restore its pane: the newcomer is told what the others were
+              else if (companyMode && attachment.mirror && !alreadyAttached) send(client, { type: "pty-exit", pane_id: message.pane_id, code: null });
               if (attachment.mirror) break;
               if (client.data.mode === "interact" && !claim.keepSize) {
                 // an operator's viewport owns the shared grid
@@ -3318,10 +3344,11 @@ export function createServer(
                 const origin = attachment?.clients.has(client) ? attachment : undefined;
                 const claim = client.data.attached.get(message.pane_id);
                 const roles = client.data.roles;
+                const generation = origin?.generation;
                 // checked again right before herdr is written to: its connect is awaited (#545)
                 // and into the same attach, or still none: one made while this waited is someone else's (#732)
                 const allowed = () => mayType(client) && client.data.roles === roles && client.data.attached.get(message.pane_id) === claim
-                  && (!companyMode || !origin || origin.ready)
+                  && (!companyMode || !origin || (origin.ready && origin.generation === generation))
                   && sameAttachment(origin, attachments.get(message.pane_id), client);
                 void serialize(message.pane_id, async () => {
                   // a herdr that attaches: typing reaches an attached pane only
@@ -3333,7 +3360,7 @@ export function createServer(
                   // nothing typed outlives its connection
                   if (!clients.has(client)) return;
                   authorizeSocket(client);
-                  if (companyMode && stop) await requireCompanyChatInput(await paneGet(message.pane_id));
+                  if (companyMode && stop) await requireCompanyChatInput(await paneGet(message.pane_id), undefined, { stop: true });
                   await paneSendText(message.pane_id, shaped, undefined, allowed);
                   // the echo is read at once, not at the mirror's next idle read
                   attachments.get(message.pane_id)?.mirror?.poke();
@@ -3364,13 +3391,15 @@ export function createServer(
                 const pty = attachment.pty;
                 const claim = client.data.attached.get(message.pane_id);
                 const roles = client.data.roles;
+                const generation = attachment.generation;
                 const allowed = () => mayType(client) && client.data.roles === roles && attachments.get(message.pane_id) === attachment && attachment.pty === pty
+                  && attachment.generation === generation
                   && client.data.attached.get(message.pane_id) === claim && attachment.clients.has(client) && attachment.ready && !attachment.held;
                 void serialize(message.pane_id, async () => {
                   // behind typing still in the sidecar, as a terminal key waits for it
                   if (stop) await settleAfterTyping(message.pane_id);
                   // held while this waited its turn: it goes nowhere, as unqueued typing would
-                  if (attachments.get(message.pane_id) !== attachment || attachment.pty !== pty
+                  if (attachments.get(message.pane_id) !== attachment || attachment.pty !== pty || attachment.generation !== generation
                     || client.data.attached.get(message.pane_id) !== claim
                     || !attachment.clients.has(client) || !attachment.ready || attachment.held) { inputFailed(); return; }
                   // nothing typed outlives its connection
@@ -3381,7 +3410,7 @@ export function createServer(
                     typedIntoPty(text);
                     return;
                   }
-                  if (companyMode && stop) await requireCompanyChatInput(await paneGet(message.pane_id));
+                  if (companyMode && stop) await requireCompanyChatInput(await paneGet(message.pane_id), undefined, { stop: true });
                   await paneSendText(message.pane_id, text, undefined, allowed);
                   // herdr still holds a lone ESC a moment: a message after the Stop waits out the same
                   // settling gap as after a typed one, and checks again for a question before pasting
@@ -3450,6 +3479,7 @@ export function createServer(
               const pty = origin?.pty;
               const claim = client.data.attached.get(message.pane_id);
               const roles = client.data.roles;
+              const generation = origin?.generation;
               if (attachment?.held) {
                 send(client, { type: "error", code: "attach_held", message: ATTACH_HELD_MESSAGE, pane_id: message.pane_id });
                 break;
@@ -3465,6 +3495,7 @@ export function createServer(
               // answers (a slow herdr, a busy PC) never queue up an RPC each, and keep their order.
               const waiting = waitingKeys.get(message.pane_id);
               if (waiting && !waiting.sent && waiting.client === client && waiting.origin === origin && waiting.pty === pty && waiting.claim === claim
+                && waiting.generation === generation
                 // a key pressed after the sender watched and came back is checked on its own: joined, the
                 // batch's older role would refuse it with the rest
                 && waiting.roles === roles
@@ -3477,7 +3508,7 @@ export function createServer(
                 waiting.keys.push(...message.keys);
                 break;
               }
-              const batch = { keys: [...message.keys], client: client as unknown, origin: origin as unknown, pty: pty as unknown, claim: claim as unknown, roles, run: null as Promise<unknown> | null, sent: false };
+              const batch = { keys: [...message.keys], client: client as unknown, origin: origin as unknown, pty: pty as unknown, claim: claim as unknown, roles, generation, run: null as Promise<unknown> | null, sent: false };
               const run = serialize(message.pane_id, async () => { try {
                 // A key goes through herdr's RPC, around the attach pty that typing just went into: it
                 // waits for that typing as a composer message does, or it overtakes it (a lone ESC is
@@ -3486,7 +3517,7 @@ export function createServer(
                 // the attach this chord was pressed in is gone (left, replaced, or left and joined again).
                 // `input_failed`, as queued typing answers: `input_not_ready` makes the client drop the
                 // pane's readiness, and the attach it holds by now has already been told it is ready
-                if (origin && (attachments.get(message.pane_id) !== origin || origin.pty !== pty
+                if (origin && (attachments.get(message.pane_id) !== origin || origin.pty !== pty || origin.generation !== generation
                   || client.data.attached.get(message.pane_id) !== claim || !origin.clients.has(client))) {
                   if (clients.has(client)) send(client, { type: "error", code: "input_failed", message: "Terminal input could not be confirmed. Check the terminal before typing again.", pane_id: message.pane_id });
                   return;
@@ -3505,7 +3536,7 @@ export function createServer(
                 authorizeSocket(client);
                 // the same checks once more right before herdr is written to: its connect is awaited (#545)
                 const allowed = () => mayType(client) && client.data.roles === roles && !attachments.get(message.pane_id)?.held
-                  && (!origin || (attachments.get(message.pane_id) === origin && origin.pty === pty && origin.ready
+                  && (!origin || (attachments.get(message.pane_id) === origin && origin.pty === pty && origin.ready && origin.generation === generation
                     && client.data.attached.get(message.pane_id) === claim && origin.clients.has(client)));
                 batch.sent = true;
                 try {
@@ -3548,6 +3579,7 @@ export function createServer(
                 // during the screen read takes the secret back too (#589)
                 const pty = attachment.pty;
                 const roles = client.data.roles;
+                const generation = attachment.generation;
                 await serialize(message.pane_id, async () => {
                   const beforePaste = companyMode && attachment.mirror ? await paneGet(message.pane_id) : undefined;
                   if (companyMode && attachment.mirror && !beforePaste?.terminal_id) { result(false, "prompt_changed"); return; }
@@ -3558,14 +3590,14 @@ export function createServer(
                   authorizeSocket(client);
                   if (!attachment.clients.has(client) || attachments.get(message.pane_id) !== attachment
                     || client.data.attached.get(message.pane_id) !== claim) { result(false, "not_attached"); return; }
-                  if (!attachment.ready || attachment.held || attachment.pty !== pty) { result(false, "input_not_ready"); return; }
+                  if (!attachment.ready || attachment.held || attachment.pty !== pty || attachment.generation !== generation) { result(false, "input_not_ready"); return; }
                   if (secretPrompt(screen.text, attachment.cols) !== message.prompt) { result(false, "prompt_changed"); return; }
                   if (attachment.mirror) {
                     // A mirrored pane has no pty to type into: the secret is herdr's text, then the
                     // Enter key (a `\r` inside the text is not Enter to every shell). Both are awaited,
                     // so a send herdr refused is answered as failed, not as entered.
                     const allowed = () => mayType(client) && client.data.roles === roles && attachments.get(message.pane_id) === attachment
-                      && attachment.pty === pty && client.data.attached.get(message.pane_id) === claim && attachment.clients.has(client);
+                      && attachment.pty === pty && attachment.generation === generation && client.data.attached.get(message.pane_id) === claim && attachment.clients.has(client);
                     try {
                       await paneSendText(message.pane_id, message.secret, undefined, allowed);
                     } catch (error) {

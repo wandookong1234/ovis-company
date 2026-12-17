@@ -77,6 +77,92 @@ it("ends when the pane stays absent after herdr answers", async () => {
   }
 });
 
+it("takes a herdr that is only slow for a moment as still there, while what waited to be typed is stale", async () => {
+  const availability: boolean[] = [];
+  let interrupted = 0;
+  const { session, read, exits } = pane({
+    onAvailability: (available) => availability.push(available), onInterrupted: () => interrupted++, restoreMs: 5000,
+  });
+  try {
+    (await read(1)).resolve("screen");
+    (await read(2)).reject(new HerdrError("timeout", "slow"));
+    (await read(3)).reject(new HerdrError("connect_failed", "busy"));
+    (await read(4)).resolve("screen");
+    await read(5);
+    expect(availability).toEqual([]);
+    expect(interrupted).toBe(1);
+    // the third in a row is a loss
+    (await read(5)).reject(new HerdrError("timeout", "slow"));
+    (await read(6)).reject(new HerdrError("timeout", "slow"));
+    (await read(7)).reject(new HerdrError("timeout", "slow"));
+    await read(8);
+    expect(availability).toEqual([false]);
+    expect(interrupted).toBe(2);
+    expect(exits).toEqual([]);
+  } finally { session.kill(); }
+});
+
+it("takes failed reads that lasted a second as a loss, however few", async () => {
+  let now = 1_000_000;
+  const clock = Date.now;
+  Date.now = () => now;
+  const availability: boolean[] = [];
+  const { session, read } = pane({ onAvailability: (available) => availability.push(available), restoreMs: 5000 });
+  try {
+    (await read(1)).reject(new HerdrError("timeout", "slow"));
+    const second = await read(2);
+    now += 1000;
+    second.reject(new HerdrError("timeout", "slow"));
+    await read(3);
+    expect(availability).toEqual([false]);
+  } finally {
+    session.kill();
+    Date.now = clock;
+  }
+});
+
+it("waits for a pane herdr is restoring only so long", async () => {
+  let now = 1_000_000;
+  const clock = Date.now;
+  Date.now = () => now;
+  const availability: boolean[] = [];
+  const { session, read, exits } = pane({ onAvailability: (available) => availability.push(available), restoreMs: 5000, restoreWaitMs: 30_000 });
+  try {
+    for (let n = 1; n <= 3; n++) {
+      const next = await read(n);
+      if (n > 1) now += 10_000;
+      next.reject(new HerdrError("pane_restoring", "restoring"));
+    }
+    // 20 s in: still waited for, as a pane herdr is restoring
+    expect(exits).toEqual([]);
+    const last = await read(4);
+    now += 10_000;
+    last.reject(new HerdrError("pane_restoring", "still restoring"));
+    await session.exited;
+    expect(availability).toEqual([false]);
+    expect(exits).toEqual([null]);
+  } finally {
+    session.kill();
+    Date.now = clock;
+  }
+});
+
+it("reports a recovery only once the clients were sent the screen", async () => {
+  const availability: boolean[] = [];
+  const { session, read, frames } = pane({ onAvailability: (available) => availability.push(available), restoreMs: 5000 });
+  try {
+    (await read(1)).resolve("old screen");
+    (await read(2)).reject(new HerdrError("server_unavailable", "restarting"));
+    session.pause();
+    (await read(3)).resolve("new screen");
+    await read(4);
+    expect(availability).toEqual([false]);
+    session.resume();
+    expect(frames.at(-1)).toBe(mirrorFrame("new screen"));
+    expect(availability).toEqual([false, true]);
+  } finally { session.kill(); }
+});
+
 it("draws the rows that changed, each cleared in its place with line wrap off, and the last row last", () => {
   const head = "\x1b[?25l\x1b[?7l";
   const tail = "\x1b[0m\x1b[?7h";
