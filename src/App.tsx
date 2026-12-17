@@ -154,9 +154,7 @@ function Brand() {
   return (
     <h1 className="brand">
       <img src="/icons/icon-192.png?v=tw1" alt="" width="22" height="22" className="brand-mark" />
-      <span className="brand-name">
-        herdr <span className="brand-sub">web ui</span>
-      </span>
+      <span className="brand-name">TW Chat</span>
     </h1>
   );
 }
@@ -1393,6 +1391,7 @@ export function App() {
             <Search />
           </button>
         </div>
+        <Brand />
         {headerNote ? (
           <div className="context">
             <span className="pill header-note" role="status" style={{ minWidth: 0 }}>
@@ -1417,7 +1416,7 @@ export function App() {
             </div>
           </div>
         ) : (
-          <><Brand /><span className="machine-context-name">{selectedMachine?.name ?? selectedMachineId}</span></>
+          <><span className="machine-context-name">{selectedMachine?.name ?? selectedMachineId}</span></>
         )}
         {selectedPane && (
           <div className="segmented view-switch" role="group" aria-label="Pane view">
