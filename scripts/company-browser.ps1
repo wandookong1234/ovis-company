@@ -69,4 +69,17 @@ $browserArguments = @(
     '--disable-features=Translate,msTranslate,msEditorProofing,msTextPrediction,SpellingService,UseSpellingService,AutofillServerCommunication',
     ('--app="{0}"' -f $url)
 )
+# A narrow window on the right of the main screen, so the chat sits beside the work browser like a sidebar.
+# If the screen cannot be read, the browser keeps its own size and place.
+try {
+    Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+    $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    if ($area.Width -ge 1000 -and $area.Height -ge 600) {
+        $width = [Math]::Min(560, [int][Math]::Floor($area.Width * 0.35))
+        $browserArguments += ('--window-size={0},{1}' -f $width, $area.Height)
+        $browserArguments += ('--window-position={0},{1}' -f ($area.Right - $width), $area.Top)
+    }
+} catch {
+    Write-Verbose 'Screen size unavailable; using the browser default window.'
+}
 Start-Process -FilePath $browser -ArgumentList $browserArguments -ErrorAction Stop
