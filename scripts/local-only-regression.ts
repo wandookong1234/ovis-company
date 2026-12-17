@@ -13,9 +13,11 @@ const state = mkdtempSync(join(tmpdir(), "ovis-local-only-"));
 const socket = join(state, "herdr.sock");
 const fixtureInputs: unknown[] = [];
 const panes: object[] = [];
+const workspaces: object[] = [];
+const tabs: object[] = [];
 const replies: Record<string, object> = {
   ping: { type: "pong", version: "0.9.4-offline", protocol: 1, capabilities: { direct_terminal_attach: false } },
-  "session.snapshot": { snapshot: { workspaces: [], panes, tabs: [], agents: [], layouts: [], protocol: 1, version: "0.9.4-offline" } },
+  "session.snapshot": { snapshot: { workspaces, panes, tabs, agents: [], layouts: [], protocol: 1, version: "0.9.4-offline" } },
   "pane.get": { pane: { pane_id: "fixture-pane", cwd: state } },
   "pane.send_text": {},
   "server.agent_manifests": { manifests: [] },
@@ -214,6 +216,20 @@ try {
   const context = await browser.newContext();
   context.setDefaultTimeout(8000);
   await context.route("**/*", (route) => /^http:\/\/127\.0\.0\.1:\d+\//.test(route.request().url()) ? route.continue() : route.abort());
+  await check("locked Chromium tab does not request the machine roster before sign-in", async () => {
+    const page = await context.newPage();
+    try {
+      const rosterRequests: string[] = [];
+      page.on("request", (request) => {
+        if (new URL(request.url()).pathname === "/api/machines") rosterRequests.push(request.url());
+      });
+      await page.goto(origin);
+      await page.getByTestId("token-gate").waitFor();
+      assert.deepEqual(rosterRequests, []);
+    } finally {
+      await page.close();
+    }
+  });
   await check("one-time fragment in Chromium, same-origin session, zero cookies at another port", async () => {
     const page = await context.newPage();
     await page.goto(origin + "/?file=fixture-private-path#auth=" + launch);
@@ -255,6 +271,27 @@ try {
     await secondPage.goto(origin + "/?file=fixture-private-path#auth=bad");
     await secondPage.getByTestId("token-gate").waitFor();
     assert.equal(secondPage.url(), origin + "/");
+  });
+  await check("Chromium tab keeps the TW Chat brand after selecting a pane", async () => {
+    const workspaceId = "fixture-workspace";
+    const tabId = "fixture-tab";
+    const paneId = "fixture-pane";
+    workspaces.push({ workspace_id: workspaceId, label: "QA", active_tab_id: tabId, focused: true, pane_count: 1, tab_count: 1, number: 1 });
+    tabs.push({ tab_id: tabId, workspace_id: workspaceId, label: "QA", focused: true, pane_count: 1, number: 1 });
+    panes.push({ pane_id: paneId, tab_id: tabId, workspace_id: workspaceId, label: "OpenCode", cwd: state, focused: true, agent: "opencode", agent_status: "idle" });
+    const page = await context.newPage();
+    try {
+      const code = randomBytes(32).toString("hex");
+      const at = start({ companyLaunchToken: code });
+      await page.goto(at + "/#auth=" + code);
+      await page.waitForFunction(() => document.title.startsWith("OpenCode · "));
+      assert.equal(await page.title(), "OpenCode · TW Chat");
+    } finally {
+      await page.close();
+      workspaces.length = 0;
+      tabs.length = 0;
+      panes.length = 0;
+    }
   });
   await check("old service worker is unregistered, its cache erased, sign-in stopped", async () => {
     const old = Bun.serve({

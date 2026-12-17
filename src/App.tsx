@@ -1,4 +1,4 @@
-import { browserStorage, machineEvents } from "./lib/companySession.ts";
+import { browserStorage, companySession, machineEvents } from "./lib/companySession.ts";
 import { localOnly } from "./lib/localOnly.ts";
 import { type CSSProperties, type DragEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Bell, Ellipsis, FolderOpen, Link, Menu, MessageSquare, PanelLeft, Search, SquareTerminal, X } from "lucide-react";
@@ -447,6 +447,7 @@ export function App() {
   }, []);
   const snapshotRequests = useRef(new SnapshotRequests());
   const load = useCallback(async () => {
+    if (localOnly() && !companySession()) return;
     try {
       await snapshotRequests.current.read(fetchMachines, (next) => {
         setMachines((previous) => sameData(previous, next) ? previous : next);
@@ -1180,7 +1181,7 @@ export function App() {
     : null;
 
   useEffect(() => {
-    document.title = selectedTitle ? `${selectedTitle} · herdr` : APP_TITLE;
+    document.title = selectedTitle ? `${selectedTitle} · ${APP_TITLE}` : APP_TITLE;
   }, [selectedTitle]);
 
   const actions = useMemo<AppActions>(
