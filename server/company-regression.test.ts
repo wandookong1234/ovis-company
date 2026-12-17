@@ -12,6 +12,8 @@ const host = "127.0.0.1:17317";
 const origin = `http://${host}`;
 const paneId = "fixture-pane";
 const token = "fixture-login";
+const openCodeInput = "  ┃\n  ┃  Ask anything…\n  ┃\n  ┃  Build · GLM Fixture local\n  ╹▀▀▀▀▀▀▀▀\n  tab agents  ctrl+p commands\n";
+const openCodeSessionInput = openCodeInput.replace("tab agents", "/fixture/project  225 (0%)");
 
 function request(path: string, method = "GET", headers?: HeadersInit, body?: unknown): Request {
   return new Request(origin + path, {
@@ -167,7 +169,7 @@ for (const end of ["logout", "expiry"] as const) {
       const session = await bridge.login();
       const auth = bearer(session);
       await bridge.open(session);
-      bridge.setPane(end === "logout" ? "" : "opencode", "");
+      bridge.setPane(end === "logout" ? "" : "opencode", openCodeInput);
       const pending = bridge.send(submit(1, end === "logout"));
       await bridge.input.promise;
       const queued = bridge.send(submit(2));
@@ -193,10 +195,11 @@ test("signed-in company chat pastes the agent message before its separate Enter"
   const bridge = companyBridge();
   try {
     await bridge.open(await bridge.login());
-    bridge.setPane("opencode", "");
+    bridge.setPane("opencode", openCodeInput);
     const pending = bridge.send(submit(1, false));
     await bridge.input.promise;
     expect(writes(bridge)).toEqual(["pane.send_text"]);
+    bridge.setPane("opencode", openCodeSessionInput);
     bridge.reply.resolve();
     await pending;
     expect(writes(bridge)).toEqual(["pane.send_text", "pane.send_keys"]);
@@ -210,7 +213,7 @@ for (const typed of [false, true]) {
       const bridge = companyBridge(300);
       try {
         await bridge.open(await bridge.login());
-        bridge.setPane("opencode", "", undefined, "working");
+        bridge.setPane("opencode", openCodeInput, undefined, "working");
         const pending = bridge.send(submit(1, typed));
         await bridge.input.promise;
         const afterPaste = bridge.calls.length;
@@ -234,7 +237,7 @@ for (const change of ["terminal", "session", "missing session", "unavailable"] a
     const bridge = companyBridge();
     try {
       await bridge.open(await bridge.login());
-      bridge.setPane("opencode", "");
+      bridge.setPane("opencode", openCodeInput);
       bridge.setAgentSession("first");
       const pending = bridge.send(submit(1, false));
       await bridge.input.promise;
@@ -264,11 +267,64 @@ test("company terminal input can answer a question already open on the same targ
   } finally { bridge.stop(); }
 });
 
+for (const [label, screen] of Object.entries({
+  shell: 'fixture@host:~$ ',
+  blank: "\n\n",
+  loading: "Loading OpenCode…\n  tab agents  ctrl+p commands\n",
+  "old composer above shell": openCodeInput + "\nfixture@host:~$ ",
+})) {
+  test(`company chat sends zero writes on a ${label} screen with a stale OpenCode identity`, async () => {
+    const bridge = companyBridge();
+    try {
+      await bridge.open(await bridge.login());
+      bridge.setPane("opencode", screen);
+      bridge.setAgentSession("unchanged");
+      await bridge.send({ type: "attach", pane_id: paneId, cols: 80, rows: 24 });
+      bridge.reply.resolve();
+      await bridge.send(submit(1, false));
+      await bridge.send({ ...submit(2, false), text: "", payload: "" });
+      await bridge.send({ ...submit(3, false), delivery: "queue" });
+      expect(writes(bridge)).toEqual([]);
+      for (const id of [1, 2, 3]) {
+        expect(bridge.messages).toContainEqual(expect.objectContaining({ type: "submit-result", id, ok: false, code: "agent_not_ready" }));
+      }
+    } finally { bridge.stop(); }
+  });
+}
+
+test("company chat verifies the agent screen again before pressing Enter for the pasted text", async () => {
+  const bridge = companyBridge();
+  try {
+    await bridge.open(await bridge.login());
+    bridge.setPane("opencode", openCodeInput);
+    bridge.setAgentSession("unchanged");
+    const send = bridge.send(submit(1, false));
+    await bridge.input.promise;
+    bridge.setPane("opencode", "Loading OpenCode…\n");
+    bridge.reply.resolve();
+    await send;
+    expect(writes(bridge)).toEqual(["pane.send_text"]);
+    expect(bridge.messages).toContainEqual(expect.objectContaining({ type: "submit-result", id: 1, ok: false, code: "submit_changed" }));
+  } finally { bridge.stop(); }
+});
+
+test("company Enter-only chat submission sends one key on the live agent screen", async () => {
+  const bridge = companyBridge();
+  try {
+    await bridge.open(await bridge.login());
+    bridge.setPane("opencode", openCodeInput);
+    bridge.reply.resolve();
+    await bridge.send({ ...submit(1, false), text: "", payload: "" });
+    expect(writes(bridge)).toEqual(["pane.send_keys"]);
+    expect(bridge.messages).toContainEqual(expect.objectContaining({ type: "submit-result", id: 1, ok: true }));
+  } finally { bridge.stop(); }
+});
+
 test("company held message stops after its paste when the agent's session changes", async () => {
   const bridge = companyBridge();
   try {
     await bridge.open(await bridge.login());
-    bridge.setPane("opencode", "");
+    bridge.setPane("opencode", openCodeInput);
     bridge.setAgentSession("first");
     await bridge.send({ type: "attach", pane_id: paneId, cols: 80, rows: 24 });
     await bridge.send({ ...submit(1, false), type: "submit", delivery: "hold" });

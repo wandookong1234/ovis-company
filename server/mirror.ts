@@ -37,6 +37,10 @@ export interface MirrorOptions {
   write: (data: string) => Promise<unknown>;
   onData: (data: string) => void;
   onExit: (code: number | null) => void;
+  /** Keep reading this pane while herdr is unreachable, reporting loss and recovery once. */
+  onAvailability?: (available: boolean) => void;
+  /** A server that restarted may begin answering before it has restored this pane. */
+  restoreMs?: number;
   /** the grid the mirror starts on, and the pane's grid now (null when herdr's layout has none for it) */
   cols: number;
   rows: number;
@@ -103,6 +107,7 @@ export class MirrorSession {
   /** when the whole screen last went out */
   private wholeAt = 0;
   private reading = false;
+  private missingSince: number | null = null;
   /** something was typed while a read was on its way: the next read follows at once */
   private poked = false;
   /** a read for an echo is already on the timer: more typing does not put it off */
@@ -160,13 +165,27 @@ export class MirrorSession {
     }
     try {
       this.screen = await this.options.read();
-      this.failures = 0;
     } catch (error) {
       this.reading = false;
       if (this.closed) return;
       // herdr answered that the pane is not there: the terminal ended. A herdr that does
       // not answer at all gets a few more tries first.
-      const gone = error instanceof HerdrError && error.code !== "connect_failed" && error.code !== "timeout";
+      const code = error instanceof HerdrError ? error.code : null;
+      const transient = code === "connect_failed" || code === "timeout";
+      const unavailable = transient || code === "server_unavailable" || code === "closed" || code === "socket_error";
+      if (unavailable) this.missingSince = null;
+      const restoring = code === "pane_not_found" && this.options.restoreMs !== undefined
+        && Date.now() - (this.missingSince ??= Date.now()) < this.options.restoreMs;
+      if ((unavailable || restoring) && this.options.onAvailability) {
+        if (this.failures++ === 0) {
+          this.screen = null;
+          this.sent = null;
+          this.options.onAvailability(false);
+        }
+        this.timer = setTimeout(() => void this.tick(), idle);
+        return;
+      }
+      const gone = error instanceof HerdrError && !transient;
       if (gone || ++this.failures >= MIRROR_FAILURES) {
         this.closed = true;
         this.finish();
@@ -178,7 +197,12 @@ export class MirrorSession {
     }
     this.reading = false;
     if (this.closed) return;
+    this.missingSince = null;
     const changed = this.flush();
+    if (this.failures > 0) {
+      this.failures = 0;
+      this.options.onAvailability?.(true);
+    }
     this.delay = changed ? active : Math.min(idle, Math.ceil(this.delay * 1.5));
     // by the clock, not by how far the reads have relaxed: keys that change nothing keep the reads fast
     if (changed) this.changedAt = Date.now();

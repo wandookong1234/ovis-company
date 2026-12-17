@@ -1197,7 +1197,7 @@ export function PaneTerminal({
           // of every draft.
           const prompt = secretPrompt(lines.join("\n"), term.cols);
           secretRef.current = prompt;
-          term.options.disableStdin = observeRef.current || heldRef.current;
+          term.options.disableStdin = observeRef.current || heldRef.current || (localOnly() && !socket.canInput(owner));
           setSecret((previous) => previous?.pane === owner && previous.prompt === prompt ? previous : prompt ? { pane: owner, prompt } : null);
         });
       } else if (message.type === "watch-data") {
@@ -1212,9 +1212,16 @@ export function PaneTerminal({
           setHeld(false);
           term.options.disableStdin = observeRef.current;
         }
+      } else if (localOnly() && message.type === "input-ready" && message.ready !== false && !releasedRef.current) {
+        setEnded(false);
+        term.options.disableStdin = observeRef.current || heldRef.current;
       } else if (message.type === "pty-exit") {
         // an ended pane takes no input: a file dropped on it must not upload and paste either
-        if (message.pane_id === paneRef.current) { setEnded(true); term.options.disableStdin = true; }
+        if (message.pane_id === paneRef.current) {
+          if (localOnly()) outputGeneration++;
+          setEnded(true);
+          term.options.disableStdin = true;
+        }
       } else if (message.type === "role-ack") {
         // the server is the authority on the role; only after this ack may an
         // interact client reclaim the shared grid it stopped owning (a tab out of use
@@ -1266,6 +1273,10 @@ export function PaneTerminal({
         if (message.fixed || gridChanged) fitFixedFont();
         followCursor();
       } else if (message.type === "error") {
+        if (localOnly() && (message.code === "agent_not_ready" || message.code === "agent_blocked")) {
+          if (message.pane_id === paneRef.current) setInputError(submitNote(message.code, message.message));
+          return;
+        }
         if (message.code === "input_not_ready" || message.code === "input_failed") {
           if (message.pane_id === paneRef.current) setInputError(message.message);
           return;

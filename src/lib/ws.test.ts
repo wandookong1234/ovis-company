@@ -32,7 +32,7 @@ class FakeSocket {
   receive(message: unknown): void { this.emit("message", { data: JSON.stringify(message) }); }
 }
 
-const globals = globalThis as unknown as { WebSocket?: unknown; window?: unknown };
+const globals = globalThis as unknown as { document?: unknown; WebSocket?: unknown; window?: unknown };
 const before = { WebSocket: globals.WebSocket, window: globals.window };
 beforeAll(() => { globals.WebSocket = FakeSocket; globals.window = globalThis; });
 afterAll(() => { globals.WebSocket = before.WebSocket; globals.window = before.window; });
@@ -66,6 +66,25 @@ it("keeps ordinary immediate sends working on a legacy bridge", async () => {
     expect(await client.submit("w1:p1", "chat message", "chat message")).toEqual({ ok: true });
     expect(submissions(socket)).toEqual([{ type: "input", pane_id: "w1:p1", text: "chat message\r" }]);
   } finally {
+    client.close();
+  }
+});
+
+it("company chat never falls back to sending raw text and Enter before guarded submit is available", async () => {
+  const client = new HerdrSocket("ws://test/ws");
+  client.connect();
+  const socket = FakeSocket.last;
+  socket.open();
+  socket.receive(snapshot([]));
+  const document = globals.document;
+  globals.document = { querySelector: () => ({}) };
+  try {
+    for (const text of ["chat message", ""]) {
+      expect(await client.submit("w1:p1", text, text)).toMatchObject({ ok: false, code: "agent_not_ready" });
+    }
+    expect(submissions(socket)).toEqual([]);
+  } finally {
+    globals.document = document;
     client.close();
   }
 });

@@ -18,6 +18,7 @@ function lastLine<T>(lines: T[], matches: (line: T) => boolean): number {
 }
 /** The rows under the composer: the model and folder, context left, warnings, and (0.162) the shortcuts hint. */
 const FOOTER = /^(?:\S+\s+(?:default|minimal|none|low|medium|high|xhigh|max|ultra)\s*·|\d+% context left\b|⚠\s*\d+\s*warnings?\b|(?:←[^·]*·\s*)?\?\s*for shortcuts\b|[/\\]|[A-Za-z]:\\)/;
+export const codexComposerFooter = (line: string): boolean => FOOTER.test(line);
 
 /**
  * A native steering panel in the live composer, never a hint quoted in scrollback, whose last
@@ -35,7 +36,7 @@ export function codexSteeringPending(screen: string, text: string): boolean {
   const composer = lastLine(lines, (line) => /^›(?:\s+Ask Codex to do anything)?$/.test(line));
   if (composer < 0) return false;
   const footer = lines.slice(composer + 1);
-  if (footer.length > 4 || footer.some((line) => !FOOTER.test(line))) return false;
+  if (footer.length > 4 || !footer.every(codexComposerFooter)) return false;
   const status = lastLine(lines.slice(0, composer), (line) => /^[•◦]\s*(?:Working|Reconnecting(?:\.{3}|…)?(?: waiting for network)?)\s*\((?:\d+[hms]\s*)+•\s*esc to interrupt\)$/.test(line));
   if (status < 0) return false;
   const panel = rows.slice(status + 1, composer);

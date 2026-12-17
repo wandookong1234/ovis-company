@@ -597,6 +597,7 @@ export const JA: Record<string, string> = {
   "Stop agent": "エージェントを停止",
   "Send message": "メッセージを送信",
   "Not sent: the agent is waiting for an answer in the terminal. Answer it first.": "未送信: エージェントがターミナルで回答を待っています。先に回答してください。",
+  "Not sent: the AI is not ready for input yet.": "未送信: AI はまだ入力を受け付ける準備ができていません。",
   "Not sent: this view only watches the pane.": "未送信: この画面はペインを閲覧するだけです。",
   "Not sent: Claude Code's input box in the terminal is not empty. Send or clear it there, then send this message.": "未送信: ターミナルの Claude Code の入力欄が空ではありません。そこで送信するか消してから、このメッセージを送ってください。",
   "Not sent: Hermes' input in the terminal is not empty. Send or clear it there, then send this message.": "未送信: ターミナルの Hermes の入力欄が空ではありません。そちらで送信するか消してから、このメッセージを送ってください。",

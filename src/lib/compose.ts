@@ -65,6 +65,7 @@ export function submitNote(code: string, message: string, agent?: string | null)
   if (code === "submit_partial") return t("Not confirmed: the terminal draft was cleared or may have changed. Your message stayed here. Check the terminal before sending again.");
   if (code === "submit_changed") return t("The text may have reached the terminal. Check the terminal before sending again.");
   if (code === "agent_blocked") return t("Not sent: the agent is waiting for an answer in the terminal. Answer it first.");
+  if (code === "agent_not_ready" && message === "The AI is not ready for input yet.") return t("Not sent: the AI is not ready for input yet.");
   if (code === "read_only") return t("Not sent: this view only watches the pane.");
   if (code === "held_input") return t("Not sent: send or discard the held input first.");
   if (code === "input_draft" && agent === "hermes") return t("Not sent: Hermes' input in the terminal is not empty. Send or clear it there, then send this message.");

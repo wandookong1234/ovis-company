@@ -599,6 +599,7 @@ export const ZH: Record<string, string> = {
   "Stop agent": "停止 Agent",
   "Send message": "发送消息",
   "Not sent: the agent is waiting for an answer in the terminal. Answer it first.": "未发送：Agent 正在终端中等待回答。请先回答。",
+  "Not sent: the AI is not ready for input yet.": "未发送：AI 尚未准备好接收输入。",
   "Not sent: this view only watches the pane.": "未发送：此视图仅用于查看窗格。",
   "Not sent: Claude Code's input box in the terminal is not empty. Send or clear it there, then send this message.": "未发送：终端中 Claude Code 的输入框不是空的。请先在那里发送或清除，再发送这条消息。",
   "Not sent: Hermes' input in the terminal is not empty. Send or clear it there, then send this message.": "未发送：终端中 Hermes 的输入框不是空的。请先在终端里发送或清除它，然后再发送这条消息。",

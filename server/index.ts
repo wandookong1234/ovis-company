@@ -1,4 +1,5 @@
 import { CompanyAuth } from "./company-auth.ts";
+import { companyChatInputVisible } from "./company-chat.ts";
 import { readHerdrProfiles, type HerdrMachineProfile } from "./herdr-profiles.ts";
 import { randomBytes } from "node:crypto";
 import { readFileSync, statSync } from "./company-fs.ts";
@@ -181,6 +182,7 @@ const PANE_GONE_CODES = new Set(["pane_not_found", "pane_not_restored", "no_term
 /** The gap between a composer message's text and its Enter (see submitText). */
 export const SUBMIT_DELAY_MS = 120;
 const AGENT_SUBMIT_DELAY_MS = 300;
+const COMPANY_CHAT_NOT_READY = "The AI is not ready for input yet.";
 const COMPANY_SUBMIT_CHANGED = "The text may have reached the terminal. Check the terminal before sending again.";
 /**
  * herdr holds a lone ESC typed through the attach pty ~150ms (measured) to tell it from
@@ -688,6 +690,8 @@ export function createServer(
         });
         inTime();
         const identity = pane ? pendingIdentity(pane) : null;
+        if (companyMode && pane && !identity?.agent) throw new HerdrError("agent_not_ready", COMPANY_CHAT_NOT_READY);
+        if (companyMode && pane && identity?.agent === "claude") await requireCompanyChatInput(pane);
         const sameClaude = (current: PendingIdentity | null): boolean => current?.agent === "claude"
           && confirmation !== undefined && confirmation.draft === clearDraft
           && current.terminalId === confirmation.identity.terminalId && current.session === confirmation.identity.session;
@@ -739,6 +743,7 @@ export function createServer(
             if (!["working", "idle", "done"].includes(current.agent_status)) {
               throw new HerdrError("agent_not_ready", "The agent's current input state is not known");
             }
+            if (companyMode) await requireCompanyChatInput(current, reads[0]);
           };
           if (clearDraft !== undefined) await clearScreenReady();
           if (claudeInputDraft(...reads)) {
@@ -802,8 +807,6 @@ export function createServer(
               throw new HerdrError("invalid_submit_text", "Chat text contains terminal control characters");
             }
             companyAgentPaste = `\u001b[200~${body}\u001b[201~`;
-          } else if (clearDraft !== undefined || sendAnyway) {
-            throw new HerdrError("agent_not_ready", "The agent's current input state is not known");
           }
         } else {
           try {
@@ -826,10 +829,13 @@ export function createServer(
       if (companyMode && fromTerminal) companyPane = await paneGet(paneId);
       const beforePaste = companyPane;
       if (companyMode && !beforePaste?.terminal_id) throw new HerdrError("pane_not_found", "The target terminal could not be confirmed");
+      if (beforePaste && !fromTerminal) await requireCompanyChatInput(beforePaste);
       inTime();
-      await paneSendText(paneId, shaped, undefined, companyMode ? allowed : undefined);
-      companyPasted = companyMode;
-      await Bun.sleep(options.submitDelayMs ?? (companyAgentPaste === undefined ? SUBMIT_DELAY_MS : AGENT_SUBMIT_DELAY_MS));
+      if (!companyMode || fromTerminal || text.trim() !== "") {
+        await paneSendText(paneId, shaped, undefined, companyMode ? allowed : undefined);
+        companyPasted = companyMode;
+        await Bun.sleep(options.submitDelayMs ?? (companyAgentPaste === undefined ? SUBMIT_DELAY_MS : AGENT_SUBMIT_DELAY_MS));
+      }
       authorize();
       if (beforePaste) {
         const current = await paneGet(paneId);
@@ -838,6 +844,7 @@ export function createServer(
           if (!await blockedOnlyByCodexQueue(paneId)) throw new HerdrError("agent_blocked", "The terminal is waiting for an answer");
           assertCompanyInputTarget(beforePaste, await paneGet(paneId));
         }
+        if (!fromTerminal) await requireCompanyChatInput(current);
         inTime();
       }
       await paneSendKeys(paneId, ["Enter"], undefined, companyMode ? allowed : undefined);
@@ -882,6 +889,18 @@ export function createServer(
     agent: pane.agent ?? pane.agent_session?.agent ?? null, terminalId: pane.terminal_id,
     session: pane.agent_session ? `${pane.agent_session.kind}:${pane.agent_session.source}:${pane.agent_session.value}` : null,
   });
+  async function requireCompanyChatInput(pane: HerdrPane, screen?: string): Promise<void> {
+    const agent = pendingIdentity(pane).agent;
+    const notReady = () => new HerdrError("agent_not_ready", COMPANY_CHAT_NOT_READY);
+    if (!agent) throw notReady();
+    const text = screen ?? (await paneRead({ paneId: pane.pane_id, source: "detection", format: "text" })).text;
+    if (!companyChatInputVisible(agent, text)) throw notReady();
+    if (secretPrompt(text, attachments.get(pane.pane_id)?.cols) !== null
+      || parseInteractivePrompt(agent, text) !== null || modelListWaits(agent, text)) {
+      throw new HerdrError("agent_blocked", "The terminal is waiting for an answer");
+    }
+    assertCompanyInputTarget(pane, await paneGet(pane.pane_id));
+  }
   function assertCompanyInputTarget(before: HerdrPane, after: HerdrPane | undefined): void {
     if (!before.terminal_id || !after?.terminal_id || before.pane_id !== after.pane_id) {
       throw new HerdrError("pending_target_changed", "The target terminal could not be confirmed");
@@ -1037,11 +1056,14 @@ export function createServer(
       throw new InputDraftError(claudeClearableDraft(live, colors), undefined, claudeInputBoxContent(live));
     }
     if (deadline - Date.now() < RESTORED_CLEAR_RESERVE_MS) throw new HerdrError("submit_timeout", "Too little time was left to clear Claude Code's input box and send; nothing was typed");
+    const before = companyMode ? await paneGet(paneId) : undefined;
+    if (before) await requireCompanyChatInput(before, live);
     // the read proved the box holds the copy: a lone Esc on an EMPTY box would open Claude's
     // rewind dialog instead
     authorize();
     await paneSendKeys(paneId, ["esc"], undefined, allowed);
     await Bun.sleep(RESTORED_CLEAR_GAP_MS);
+    if (before) await requireCompanyChatInput(before);
     authorize();
     await paneSendKeys(paneId, ["esc"], undefined, allowed);
     await Bun.sleep(RESTORED_CLEAR_SETTLE_MS);
@@ -1062,13 +1084,17 @@ export function createServer(
         pending.observe(paneId, "working", mark);
         throw new HerdrError("pending_wait", "The agent is working again; this message still waits for its next turn");
       }
+      if (companyMode && context.identity.agent === "claude") await requireCompanyChatInput(context.pane);
       // a draft typed in the terminal is the user's: the paste would join it and the Enter send both (#609).
       // The box is the live screen's; only the viewport read tells Claude's grey text from a draft. The live
       // read comes after the colors, so text typed between the two is in the box and holds the message.
       if (context.identity.agent === "claude") await freeClaudeBox(paneId, context.working, () => authorizePending(owner, paneId, lease), arrivedAt + (options.submitDeadlineMs ?? SUBMIT_DEADLINE_MS));
       else if (context.identity.agent === "hermes") await freeHermesInput(paneId, context.identity);
       const beforePaste = companyMode ? await paneGet(paneId) : undefined;
-      if (companyMode) assertCompanyInputTarget(context.pane, beforePaste);
+      if (beforePaste) {
+        assertCompanyInputTarget(context.pane, beforePaste);
+        await requireCompanyChatInput(beforePaste);
+      }
       if (Date.now() - arrivedAt > (options.submitDeadlineMs ?? SUBMIT_DEADLINE_MS)) throw new HerdrError("submit_timeout", "The pending message waited too long; nothing was typed");
       authorizePending(owner, paneId, lease);
       // asked again right before herdr is written to: its connect is awaited (#666)
@@ -1086,7 +1112,10 @@ export function createServer(
       await Bun.sleep(options.submitDelayMs ?? SUBMIT_DELAY_MS);
       const beforeEnter = await pendingContext(owner, paneId, lease, identity, true);
       const currentPane = beforePaste ? await paneGet(paneId) : beforeEnter.pane;
-      if (beforePaste) assertCompanyInputTarget(beforePaste, currentPane);
+      if (beforePaste) {
+        assertCompanyInputTarget(beforePaste, currentPane);
+        await requireCompanyChatInput(currentPane);
+      }
       const working = beforeEnter.working || currentPane.agent_status === "working";
       if (automatic && working) throw new HerdrError("pending_wait", "The agent started another turn before this queued message could be committed");
       authorizePending(owner, paneId, lease);
@@ -1100,7 +1129,10 @@ export function createServer(
       await interruptCodexSteering(interruptWorkingCodex, closeMention(text), { agent: beforeEnter.identity.agent, working, screen: beforeEnter.screen }, {
         read: async () => {
           const current = await pendingContext(owner, paneId, lease, identity, true);
-          if (beforePaste) assertCompanyInputTarget(beforePaste, await paneGet(paneId));
+          if (beforePaste) {
+            assertCompanyInputTarget(beforePaste, current.pane);
+            await requireCompanyChatInput(current.pane);
+          }
           statusAtRead = pending.current(paneId);
           return { agent: current.identity.agent, working: current.working, screen: current.screen };
         },
@@ -1423,16 +1455,36 @@ export function createServer(
           attachment.rows = rows;
           broadcast(paneId, { type: "pane-geometry", pane_id: paneId, cols, rows, fixed: true });
         },
-        read: async () => (await paneRead({ paneId, source: "visible", format: "ansi" })).text,
+        read: async () => {
+          try {
+            return (await paneRead({ paneId, source: "visible", format: "ansi" })).text;
+          } catch (error) {
+            if (!companyMode || !(error instanceof HerdrError) || error.code !== "pane_not_found") throw error;
+            // During restore herdr can know the pane before its terminal has a readable screen.
+            const pane = await paneGet(paneId);
+            if (pane.restore_error) throw new HerdrError("pane_not_restored", pane.restore_error);
+            throw new HerdrError("server_unavailable", "The pane's screen is still restoring");
+          }
+        },
         write: (data) => paneSendText(paneId, data),
         onData: (frame) => {
           if (attachments.get(paneId) !== attachment) return;
           for (const client of attachment.clients) sendOutput(client, paneId, frame);
           reconcileOutput(paneId);
         },
+        ...(companyMode ? { restoreMs: relookupFor, onAvailability: (available: boolean) => {
+          if (attachments.get(paneId) !== attachment) return;
+          attachment.ready = available;
+          if (available) {
+            broadcast(paneId, { type: "input-ready", pane_id: paneId });
+          } else {
+            holdPendingPane(paneId, { code: "input_not_ready", message: "The pane's attachment is restarting; review pending messages before sending them" });
+            broadcast(paneId, { type: "pty-exit", pane_id: paneId, code: null });
+          }
+        } } : {}),
         onExit: (code) => {
           if (attachments.get(paneId) !== attachment) return;
-          broadcast(paneId, { type: "pty-exit", pane_id: paneId, code });
+          if (attachment.ready) broadcast(paneId, { type: "pty-exit", pane_id: paneId, code });
           closeAttachment(paneId);
         },
       });
@@ -1513,6 +1565,7 @@ export function createServer(
       };
       /** ended before its exit came: what it still prints is no attach's */
       let retired = false;
+      let exitHandled = false;
       const release = (): void => {
         clearTimeout(holdTimer);
         if (held === null) return;
@@ -1524,7 +1577,7 @@ export function createServer(
       const took = (): void => {
         // a closed attachment's kill skips onExit, which would clear this timer: a newer
         // attachment on the pane must not hear this one's resume
-        if (attachments.get(paneId) !== attachment) return;
+        if (exitHandled || attachments.get(paneId) !== attachment) return;
         // a refusal whose exit comes late (a busy PC) is not an attach: resuming would free
         // the input to a pane another bridge may hold. Only output after it is an attach's.
         if (ATTACH_REFUSING_RE.test(output)) {
@@ -1553,10 +1606,11 @@ export function createServer(
         release();
       };
       const ended = (code: number | null): void => {
+        if (exitHandled || attachments.get(paneId) !== attachment) return;
+        if (companyMode) exitHandled = true;
         trying = false;
         clearTimeout(holdTimer);
         clearTimeout(tailTimer);
-        if (attachments.get(paneId) !== attachment) return;
         if (attachment.ready) {
           broadcast(paneId, { type: "input-ready", pane_id: paneId, ready: false });
           holdPendingPane(paneId, { code: "input_not_ready", message: "The pane's attachment is restarting; review pending messages before sending them" });
@@ -1663,7 +1717,7 @@ export function createServer(
         cols: attachment.cols,
         rows: attachment.rows,
         onData: (data) => {
-          if (retired || attachments.get(paneId) !== attachment) return;
+          if (retired || exitHandled || attachments.get(paneId) !== attachment) return;
           // herdr's startup queries are the bridge's to answer: never readiness, broadcast or replay
           if (!holding && held !== null) {
             const before = held;
@@ -3237,8 +3291,14 @@ export function createServer(
               // the pty holds a lone ESC ~150ms and a Stop would overtake nothing
               // typing reaches an attached pane only, queued or not
               const attachment = attachments.get(message.pane_id);
-              const inputFailed = () => {
-                if (clients.has(client)) send(client, { type: "error", code: "input_failed", message: "Terminal input could not be confirmed. Check the terminal before typing again.", pane_id: message.pane_id });
+              const stop = message.stop === true && message.text === "\u001b";
+              const inputFailed = (error?: unknown) => {
+                if (!clients.has(client)) return;
+                if (companyMode && stop && error instanceof HerdrError && ["agent_not_ready", "agent_blocked"].includes(error.code)) {
+                  send(client, { type: "error", code: error.code, message: error.message, pane_id: message.pane_id });
+                } else {
+                  send(client, { type: "error", code: "input_failed", message: "Terminal input could not be confirmed. Check the terminal before typing again.", pane_id: message.pane_id });
+                }
               };
               // without a pty (Windows: no terminal, or a mirrored one) typing, the key bar's Enter,
               // Stop and arrows go through herdr itself, each in its turn behind a message in flight.
@@ -3261,6 +3321,7 @@ export function createServer(
                 // checked again right before herdr is written to: its connect is awaited (#545)
                 // and into the same attach, or still none: one made while this waited is someone else's (#732)
                 const allowed = () => mayType(client) && client.data.roles === roles && client.data.attached.get(message.pane_id) === claim
+                  && (!companyMode || !origin || origin.ready)
                   && sameAttachment(origin, attachments.get(message.pane_id), client);
                 void serialize(message.pane_id, async () => {
                   // a herdr that attaches: typing reaches an attached pane only
@@ -3272,6 +3333,7 @@ export function createServer(
                   // nothing typed outlives its connection
                   if (!clients.has(client)) return;
                   authorizeSocket(client);
+                  if (companyMode && stop) await requireCompanyChatInput(await paneGet(message.pane_id));
                   await paneSendText(message.pane_id, shaped, undefined, allowed);
                   // the echo is read at once, not at the mirror's next idle read
                   attachments.get(message.pane_id)?.mirror?.poke();
@@ -3293,7 +3355,6 @@ export function createServer(
               // the composer's Stop: a message sent right after it must not reach the agent first, and a
               // pty write only queues the ESC in the sidecar, so it goes the message's own way (send_text)
               // in the pane's turn. Plain typing, a terminal ESC included, keeps the pty's FIFO order.
-              const stop = message.stop === true && message.text === "\u001b";
               if (paneQueues.has(message.pane_id) || stop) {
                 const text = message.text;
                 // a click or a wheel (a click replayed behind a held arrow) is the attach's own mouse:
@@ -3320,6 +3381,7 @@ export function createServer(
                     typedIntoPty(text);
                     return;
                   }
+                  if (companyMode && stop) await requireCompanyChatInput(await paneGet(message.pane_id));
                   await paneSendText(message.pane_id, text, undefined, allowed);
                   // herdr still holds a lone ESC a moment: a message after the Stop waits out the same
                   // settling gap as after a typed one, and checks again for a question before pasting

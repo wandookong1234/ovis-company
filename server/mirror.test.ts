@@ -40,6 +40,43 @@ it("paints a screen as home, clear and rows with line wrap off, without a newlin
   expect(mirrorFrame("1\n2\n3", 2)).toBe("\x1b[?25l\x1b[0m\x1b[H\x1b[2J\x1b[?7l2\r\n3\x1b[0m\x1b[?7h");
 });
 
+it("recovers its full screen through transport failure and a pane still restoring", async () => {
+  const availability: boolean[] = [];
+  const { session, read, frames, exits } = pane({ onAvailability: (available) => availability.push(available), restoreMs: 5000 });
+  try {
+    (await read(1)).resolve("old screen");
+    for (let n = 2; n <= 12; n++) (await read(n)).reject(new HerdrError("connect_failed", "offline"));
+    (await read(13)).reject(new HerdrError("pane_not_found", "still restoring"));
+    expect(session.current).toBeNull();
+    expect(availability).toEqual([false]);
+    (await read(14)).resolve("old screen");
+    await read(15);
+    expect(availability).toEqual([false, true]);
+    expect(frames).toEqual([mirrorFrame("old screen"), mirrorFrame("old screen")]);
+    expect(exits).toEqual([]);
+  } finally { session.kill(); }
+});
+
+it("ends when the pane stays absent after herdr answers", async () => {
+  let now = 1_000_000;
+  const clock = Date.now;
+  Date.now = () => now;
+  const availability: boolean[] = [];
+  const { session, read, exits } = pane({ onAvailability: (available) => availability.push(available), restoreMs: 5000 });
+  try {
+    (await read(1)).reject(new HerdrError("pane_not_found", "gone"));
+    const retry = await read(2);
+    now += 5000;
+    retry.reject(new HerdrError("pane_not_found", "still gone"));
+    await session.exited;
+    expect(availability).toEqual([false]);
+    expect(exits).toEqual([null]);
+  } finally {
+    session.kill();
+    Date.now = clock;
+  }
+});
+
 it("draws the rows that changed, each cleared in its place with line wrap off, and the last row last", () => {
   const head = "\x1b[?25l\x1b[?7l";
   const tail = "\x1b[0m\x1b[?7h";
