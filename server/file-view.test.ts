@@ -4,6 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { crossSiteFileRead, fileInfo, fileResponse, locateFileInFolder, resolveFilePath } from "./file-view.ts";
+import { EMBED_PAGE_BYTES } from "../shared/html-page.ts";
 
 describe("file view", () => {
   const roots: string[] = [];
@@ -66,6 +67,34 @@ describe("file view", () => {
     const text = fileResponse(fileInfo(join(root, "notes.txt"))!, false, true);
     expect(text.headers.get("content-type")).toStartWith("text/plain");
     expect(text.headers.get("content-security-policy")).toStartWith("sandbox;");
+  });
+
+
+  it("company HTML renders only in a scriptless sandbox and skips local resource expansion", async () => {
+    const root = temp();
+    writeFileSync(join(root, "page.htm"), '<h1>local</h1><script>document.title="ran"</script><link rel="stylesheet" href="style.css">');
+    writeFileSync(join(root, "style.css"), "body { color: red }");
+    const previous = process.env["HERDR_WEB_LOCAL_ONLY"];
+    process.env["HERDR_WEB_LOCAL_ONLY"] = "1";
+    try {
+      const info = fileInfo(join(root, "page.htm"))!;
+      const response = fileResponse(info, false, true);
+      expect(response.headers.get("content-type")).toStartWith("text/html");
+      const policy = response.headers.get("content-security-policy")!;
+      expect(policy).toStartWith("sandbox;");
+      expect(policy).toContain("script-src 'none'");
+      expect(policy).not.toContain("allow-same-origin");
+      expect(await response.text()).toContain('href="style.css"');
+      expect(fileResponse(info, false, false).headers.get("content-type")).toStartWith("text/plain");
+      // past the page limit it is not drawn at all
+      writeFileSync(join(root, "large.html"), "<p>large</p>".padEnd(EMBED_PAGE_BYTES + 1, " "));
+      const large = fileResponse(fileInfo(join(root, "large.html"))!, false, true);
+      expect(large.headers.get("content-type")).toStartWith("text/plain");
+      expect(large.headers.get("content-security-policy")).toStartWith("sandbox;");
+    } finally {
+      if (previous === undefined) delete process.env["HERDR_WEB_LOCAL_ONLY"];
+      else process.env["HERDR_WEB_LOCAL_ONLY"] = previous;
+    }
   });
 
   it("puts a page's own pictures, stylesheet and script into it, and nothing from outside its folder", async () => {

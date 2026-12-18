@@ -34,6 +34,7 @@ export const linkSync = checked(fs.linkSync, 2);
 export const lstatSync = checked(fs.lstatSync);
 export const openSync = checked(fs.openSync);
 export const readdirSync = checked(fs.readdirSync);
+export const opendirSync = checked(fs.opendirSync);
 export const readFileSync = checked(fs.readFileSync);
 export const readlinkSync = checked(fs.readlinkSync);
 export const realpathSync = Object.assign(checked(fs.realpathSync), { native: checked(fs.realpathSync.native) });

@@ -65,7 +65,7 @@ A browser and phone client for [herdr](https://github.com/herdrdev/herdr). Read 
     <td width="50%" valign="top">
       <a href="https://github.com/user-attachments/assets/bc419d3e-ebda-4fb5-acc5-e498609559fe"><img src="docs/media/readme/open.webp" width="100%" alt="Live recording. In the browser's terminal, Claude Code has written bench/p95.svg; a click on the path in its answer opens the chart in the file viewer, and a tap on the same path in the phone's chat opens it full screen."></a>
       <br><b>Open what the agent made</b>
-      <br><sub>Click a path in the terminal, or tap it in the chat: the file opens right there.</sub>
+      <br><sub>Click a path in the terminal or chat to open the file. Use the right panel (Ctrl/⌘+Shift+Y) for file previews (including sandboxed HTML pages), the selected pane’s project harness files, and local HTTP site previews. Site previews are opt-in in company mode. A loopback address there opens a server on the device you are viewing from.</sub>
     </td>
     <td width="50%" valign="top">
       <a href="https://github.com/user-attachments/assets/150a4c9d-7667-4f63-ba56-8f91e6a25878"><img src="docs/media/readme/worktree.webp" width="100%" alt="Live recording. On the phone, checkout-api's ⋯ menu → New worktree opens a form with the branch worktree/clear-field-23e0 already filled in; Claude Code is picked and Create worktree is tapped. The camera moves to the browser, where checkout-api's folder is open with the new checkout nested under it, marked as Claude; its row then reads Claude Code over worktree-clear-field-23e0, and the Agents list shows it as a fourth agent."></a>

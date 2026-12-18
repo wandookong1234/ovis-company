@@ -1,3 +1,4 @@
+import { appFetch, companySession } from "../lib/companySession.ts";
 import { externalHref, localOnly } from "../lib/localOnly.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import { ArrowLeft, Bell, Check, ChevronDown, ChevronRight, ChevronUp, Eye, EyeOff, Gauge, Info, Keyboard, MessageSquare, Mic, Monitor, Palette, Plug, Plus, Search, Smartphone, SquareTerminal, Star, X, type LucideIcon } from "lucide-react";
@@ -302,6 +303,19 @@ function AppearancePage() {
 function ChatPage() {
   const { settings, update } = useSettings();
   const t = useT();
+  const [siteSettingBusy, setSiteSettingBusy] = useState(false);
+  const [siteSettingFailed, setSiteSettingFailed] = useState(false);
+  const setSitePreview = async (enabled: boolean) => {
+    const session = companySession();
+    setSiteSettingBusy(true);
+    setSiteSettingFailed(false);
+    try {
+      const response = await appFetch("/api/site-preview", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled }) });
+      if (!response.ok) throw new Error("Site preview setting failed");
+      if (session && companySession() === session) update({ companySitePreview: enabled });
+    } catch { setSiteSettingFailed(true); }
+    finally { setSiteSettingBusy(false); }
+  };
   const touch = useMediaQuery("(pointer: coarse)");
   return (
     <>
@@ -374,6 +388,10 @@ function ChatPage() {
       </SettingsGroup>
 
       <SettingsGroup title={t("File viewer")}>
+        {localOnly() && <SettingsRow label={t("Site preview")} description={t("Allow local HTTP sites in the side panel.")}>
+          <Toggle label={t("Site preview")} checked={settings.companySitePreview} disabled={siteSettingBusy} onChange={(enabled) => void setSitePreview(enabled)} />
+          {siteSettingFailed && <span role="alert">{t("Could not change site preview setting.")}</span>}
+        </SettingsRow>}
         <SettingsRow label={t("Wrap long lines")}>
           <Toggle label={t("Wrap long lines")} checked={settings.wrapCode} onChange={(wrapCode) => update({ wrapCode })} />
         </SettingsRow>

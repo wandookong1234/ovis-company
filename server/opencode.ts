@@ -30,7 +30,7 @@ import { Database } from "bun:sqlite";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
-import type { ConversationMetadata, ConversationPart, ConversationTurn, HerdrPane, SkillActivity } from "../shared/protocol.ts";
+import type { ConversationMetadata, ConversationPart, ConversationTurn, HerdrPane, OmoTask, PlanStep, SkillActivity } from "../shared/protocol.ts";
 import { trimOutput } from "./tool-output.ts";
 import { MAX_TURNS, toolSummary } from "./transcript-records.ts";
 import { powerShellCommandLabel } from "../shared/powerShellCommand.ts";
@@ -630,6 +630,174 @@ function storeFlavor(db: Database): StoreFlavor {
   if (table("session_v2")) return "v2";
   if (table("session") && table("message") && table("part")) return "v1";
   return "unknown";
+}
+
+export interface OpencodeActivity {
+  running: number;
+  tasks: OmoTask[];
+  steps: PlanStep[] | null;
+}
+
+interface ChildSession {
+  id: string;
+  title: string | null;
+  time_created: number;
+  time_updated: number;
+}
+
+interface ChildMessage {
+  role: string | null;
+  created: number;
+  updated: number;
+  completed: number | null;
+  finish: string | null;
+  error: string | null;
+  outcome: string | null;
+  has_tool: number;
+}
+
+interface TaskCall {
+  child: string;
+  status: string;
+  background: number | null;
+  started: number | null;
+  ended: number | null;
+}
+
+const RECENT_TASK_MS = 24 * 60 * 60 * 1000;
+const MAX_ACTIVITY_ROWS = 200;
+
+/** A table or column added in another OpenCode release may be absent. A busy store is retried in full. */
+function optionalActivity<T>(read: () => T, fallback: T): T {
+  try { return read(); }
+  catch (error) { if (unusable(error)) return fallback; throw error; }
+}
+
+/** 1.19.6's task tool records its child in state.metadata.sessionId. A promoted background
+ * call completes before its child does, so that call's completed status is not the child's. */
+function taskCalls1(db: Database, session: string): Map<string, TaskCall> {
+  const calls = new Map<string, TaskCall>();
+  for (const call of db.query<TaskCall, [string]>(`
+    SELECT json_extract(data, '$.state.metadata.sessionId') AS child,
+      json_extract(data, '$.state.status') AS status,
+      json_extract(data, '$.state.metadata.background') AS background,
+      json_extract(data, '$.state.time.start') AS started,
+      json_extract(data, '$.state.time.end') AS ended
+    FROM part WHERE session_id = ? AND CASE WHEN json_valid(data) THEN
+      json_extract(data, '$.type') = 'tool' AND json_extract(data, '$.tool') = 'task' END
+    ORDER BY time_created DESC, id DESC`).iterate(session)) {
+    if (SESSION_ID.test(call.child) && !calls.has(call.child)) calls.set(call.child, call);
+  }
+  return calls;
+}
+
+/** Only scalar fields that describe the last step are read, never its text, attachments or tool input/output. */
+function latestChildMessage(db: Database, flavor: "v1" | "v2", child: string): ChildMessage | null {
+  return flavor === "v1" ? db.query<ChildMessage, [string]>(`
+    SELECT json_extract(m.data, '$.role') AS role, m.time_created AS created, m.time_updated AS updated,
+      json_extract(m.data, '$.time.completed') AS completed, json_extract(m.data, '$.finish') AS finish,
+      json_extract(m.data, '$.error.name') AS error, NULL AS outcome,
+      EXISTS(SELECT 1 FROM part p WHERE p.message_id = m.id AND p.session_id = m.session_id AND CASE WHEN json_valid(p.data) THEN
+        json_extract(p.data, '$.type') = 'tool' AND coalesce(json_extract(p.data, '$.metadata.providerExecuted'), 0) != 1
+        AND NOT (json_extract(p.data, '$.state.status') = 'error' AND coalesce(json_extract(p.data, '$.state.metadata.interrupted'), 0) = 1) END) AS has_tool
+    FROM message m WHERE m.session_id = ? AND json_valid(m.data)
+    ORDER BY m.time_created DESC, m.id DESC LIMIT 1`).get(child)
+    : db.query<ChildMessage, [string]>(`
+    SELECT type AS role, time_created AS created, time_updated AS updated, json_extract(data, '$.time.completed') AS completed,
+      json_extract(data, '$.finish') AS finish, json_extract(data, '$.error.type') AS error,
+      json_extract(data, '$.outcome') AS outcome, 0 AS has_tool
+    FROM session_message WHERE session_id = ? AND type IN ('user', 'assistant', 'idle', 'synthetic') AND json_valid(data)
+    ORDER BY seq DESC LIMIT 1`).get(child);
+}
+
+function finishedCall(call: TaskCall, message: ChildMessage | null): boolean {
+  return (call.status === "error" || (call.status === "completed" && !call.background))
+    && (call.ended === null || message === null || message.created <= call.ended);
+}
+
+function childStatus(message: ChildMessage | null, call: TaskCall | undefined): OmoTask["status"] | null {
+  // A synchronous Task result is conclusive unless the child was subsequently resumed.
+  // A new invocation can reuse the id, so a message from before its start is not its end.
+  if (call && finishedCall(call, message)) {
+    if (call.status === "completed") return "completed";
+    return message?.error === "MessageAbortedError" ? "cancelled" : "failed";
+  }
+  if (message === null || message.created < (call?.started ?? 0)) {
+    return call?.status === "running" || (call?.status === "completed" && call.background) ? "running" : null;
+  }
+  if (message.role === "idle") {
+    if (message.outcome === "succeeded") return "completed";
+    if (message.outcome === "cancelled" || message.outcome === "aborted") return "cancelled";
+    return message.outcome === "failed" || message.outcome === "error" ? "failed" : null;
+  }
+  if (message.role === "user" || message.role === "synthetic") return "running";
+  if (message.role !== "assistant") return null;
+  if (message.error) return message.error === "MessageAbortedError" || message.error === "aborted" ? "cancelled" : "failed";
+  // OpenCode's prompt loop continues after tool-calls and unknown, even when that step has a
+  // time.completed, or if a provider returned stop while still making a local tool call.
+  if (!message.completed || !message.finish || message.has_tool || ["tool-calls", "unknown"].includes(message.finish)) return "running";
+  return message.finish === "error" || message.finish === "content-filter" ? "failed" : "completed";
+}
+
+function childTasks(db: Database, flavor: "v1" | "v2", session: string, now: number): Pick<OpencodeActivity, "running" | "tasks"> {
+  const children = db.query<ChildSession, [string]>(flavor === "v1"
+    ? "SELECT id, substr(title, 1, 300) AS title, time_created, time_updated FROM session WHERE parent_id = ? ORDER BY time_updated DESC, id"
+    : "SELECT id, substr(title, 1, 300) AS title, time_created, time_updated FROM session_v2 WHERE parent_id = ? ORDER BY time_updated DESC, id").all(session);
+  if (children.length === 0) return { running: 0, tasks: [] };
+  const calls = flavor === "v1" ? taskCalls1(db, session) : new Map<string, TaskCall>();
+  const running: OmoTask[] = [], ended: OmoTask[] = [];
+  let count = 0;
+  for (const child of children) {
+    if (!SESSION_ID.test(child.id)) continue;
+    const call = calls.get(child.id);
+    const message = latestChildMessage(db, flavor, child.id);
+    const status = childStatus(message, call);
+    if (status === null) continue;
+    const finished = status === "running" ? null : call && finishedCall(call, message)
+      ? call.ended ?? child.time_updated : message?.completed ?? message?.updated ?? child.time_updated;
+    if (status === "running") count++;
+    if (status !== "running" && (ended.length >= 10 || finished === null || finished < now - RECENT_TASK_MS)) continue;
+    if (status === "running" && running.length >= MAX_ACTIVITY_ROWS) continue;
+    const task: OmoTask = {
+      id: child.id, title: text(child.title) ?? child.id, status,
+      started_at: iso(call?.started ?? child.time_created), ended_at: iso(finished),
+      category: null, model: null, turns: null, tool_calls: null, tokens: null,
+    };
+    (status === "running" ? running : ended).push(task);
+  }
+  return { running: count, tasks: [...running, ...ended] };
+}
+
+function opencodeTodos(db: Database, session: string): PlanStep[] | null {
+  const steps = db.query<{ position: number; label: string; status: PlanStep["status"] }, [string]>(`
+    SELECT position, substr(content, 1, 300) AS label, status FROM todo
+    WHERE session_id = ? AND status IN ('pending', 'in_progress', 'completed')
+    ORDER BY position LIMIT ${MAX_ACTIVITY_ROWS}`).all(session).flatMap((todo): PlanStep[] => {
+      const label = text(todo.label);
+      // The tool replaces the rows on every write, so their timestamps are not step start/end times.
+      return label === null ? [] : [{ id: String(todo.position), label, status: todo.status, active: null, blocked_by: [], owner: null, started_at: null, ended_at: null }];
+    });
+  return steps.length > 0 ? steps : null;
+}
+
+/** One read-only transaction for all pane sessions in the poll. null means retry without changing the last answer. */
+export function readOpencodeActivities(path: string, sessions: readonly string[], now = Date.now()): Map<string, OpencodeActivity> | null {
+  try {
+    return withStore(path, (db) => db.transaction(() => {
+      const activities = new Map<string, OpencodeActivity>();
+      const flavor = storeFlavor(db);
+      if (flavor === "unknown") return activities;
+      for (const session of sessions) {
+        if (!SESSION_ID.test(session)) continue;
+        const exists = optionalActivity(() => db.query(flavor === "v1" ? "SELECT id FROM session WHERE id = ?" : "SELECT id FROM session_v2 WHERE id = ?").get(session), null);
+        if (exists === null) continue;
+        const tasks = optionalActivity(() => childTasks(db, flavor, session, now), { running: 0, tasks: [] });
+        const steps = optionalActivity(() => opencodeTodos(db, session), null);
+        activities.set(session, { ...tasks, steps });
+      }
+      return activities;
+    })());
+  } catch (error) { return busy(error) ? null : new Map(); }
 }
 
 /** One 1.x message with its parts, in the order the page reads them. */

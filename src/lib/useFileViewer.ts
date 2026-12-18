@@ -2,7 +2,7 @@ import { localOnly } from "./localOnly.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { outsideSettings } from "./settingsHistory.ts";
 
-interface FilePreview {
+export interface FilePreview {
   path: string;
   paneId: string | null;
   machineId: string;
@@ -22,6 +22,8 @@ function previewFromState(state: unknown): FilePreview | null {
 export function useFileViewer() {
   const [viewing, setViewing] = useState(() => localOnly() ? null : previewFromState(window.history.state));
   const closing = useRef(false);
+  const [panelViewing, openPanelFile] = useState<FilePreview | null>(null);
+  const closePanelFile = useCallback(() => openPanelFile(null), []);
 
   useEffect(() => {
     const onPop = (event: PopStateEvent): void => {
@@ -53,5 +55,5 @@ export function useFileViewer() {
     } else setViewing(null);
   }, []);
 
-  return { viewing, openFile, closeFile };
+  return { viewing, openFile, closeFile, panelViewing, openPanelFile, closePanelFile };
 }

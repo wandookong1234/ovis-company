@@ -68,6 +68,8 @@ describe("a paired watch device", () => {
     expect((await asWatcher("/api/auth", "DELETE")).status).toBe(204);
     // the filesystem and the directory listing are shape the terminal never shows it
     expect((await asWatcher("/api/fs/file?path=/etc/hostname")).status).toBe(403);
+    expect((await asWatcher("/api/fs/harness?pane_id=fixture")).status).toBe(403);
+    expect((await asWatcher("/api/machines/pc1/fs/harness?pane_id=fixture")).status).toBe(403);
     expect((await asWatcher("/api/workspace/directories?cwd=/tmp")).status).toBe(403);
     expect((await asWatcher("/api/machines/local/workspace/directories?cwd=/tmp")).status).toBe(403);
     // nor make a folder there

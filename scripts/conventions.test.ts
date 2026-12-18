@@ -125,6 +125,7 @@ describe("demo transport", () => {
    * (server to server, or behind a state the demo never reaches).
    */
   const DEMO_404: Record<string, string> = {
+    "/api/site-preview": "a frame navigation, not a fetch: the static demo has no server to wrap a local site",
     "/api/auth/resource": "company resource tickets are only used by the standalone client",
     "/api/auth/ticket": "the demo has no company login session to issue resource tickets",
     "/api/auth": "the demo is never locked (/api/health says authenticated), so neither the token form nor sign-out runs",

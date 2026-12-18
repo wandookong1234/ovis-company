@@ -105,6 +105,7 @@ test("company file readers use the checked path operations", async () => {
     "omo-records.ts": [],
     "prompt.ts": [],
     "opencode.ts": ["checkedSqlitePath"],
+    "opencode-activity.ts": ["checkedSqlitePath", "statSync"],
     "paste.ts": ["mkdirSync", "writeFileSync"],
     "preferences.ts": ["mkdirSync", "readFileSync", "renameSync", "writeFileSync"],
     "static.ts": ["existsSync", "localFile"],

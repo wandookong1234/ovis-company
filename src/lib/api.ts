@@ -12,6 +12,7 @@ import type {
   DirectoryCreated,
   DirectoryListing,
   FileInfo,
+  HarnessListing,
   FocusPaneRequest,
   HealthAuth,
   IntegrationsResponse,
@@ -585,6 +586,13 @@ export async function fetchFileInfo(path: string, paneId: string | null, machine
   }
   if (!response.ok) throw await errorFrom(url, response);
   return (await response.json()) as FileInfo;
+}
+
+export async function fetchHarness(paneId: string, machineId: string, signal: AbortSignal, refresh = false): Promise<HarnessListing> {
+  const url = machinePath(machineId, `fs/harness?${new URLSearchParams({ pane_id: paneId, ...(refresh ? { refresh: "1" } : {}) })}`);
+  const response = await appFetch(url, { signal });
+  if (!response.ok) throw await errorFrom(url, response);
+  return await response.json() as HarnessListing;
 }
 
 /** GET /api/fs/file: the file itself, streamed (ranges for media); `download` saves it instead. */

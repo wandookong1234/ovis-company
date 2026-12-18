@@ -98,7 +98,7 @@ export function machineEvents(receive: (data: string) => void): () => void {
 }
 
 export function protectedResource(path: string | null): path is string {
-  return localOnly() && !!path && /^\/api\/(?:fs\/file|pane\/conversation\/image)\?/.test(path);
+  return localOnly() && !!path && /^\/api\/(?:fs\/file|pane\/conversation\/image|site-preview)\?/.test(path);
 }
 
 export async function ticketUrl(path: string, signal?: AbortSignal, media = false): Promise<string> {

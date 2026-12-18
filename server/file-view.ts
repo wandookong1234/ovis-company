@@ -7,6 +7,7 @@ import { basename, dirname, isAbsolute, resolve, sep } from "node:path";
 import type { FileInfo, FileKind } from "../shared/protocol.ts";
 import { allowsFilesystemPath, localOnly } from "./local-only.ts";
 import { filesNamed } from "./files.ts";
+import { EMBED_PAGE_BYTES } from "../shared/html-page.ts";
 
 /**
  * Opening a file from the browser: the files agents write (a screenshot, a demo video, a
@@ -106,9 +107,9 @@ export function fileInfo(path: string): FileInfo | null {
  * An HTML page drawn as a page (the report or chart an agent wrote): its own script runs, but in
  * a sandbox without `allow-same-origin`, so it has no origin, no cookie and no storage of this
  * app's, and with no `connect-src` it cannot fetch, open a socket or beacon anything, here or
- * anywhere. It may load pictures, styles, fonts and scripts from https (a page made with a chart
- * library from a CDN draws as it does in any browser), but nothing from this server: an image
- * that loads or fails would tell it which of this PC's files exist. Only this app may frame it.
+ * anywhere. The page can use inline content and embedded data URLs. Requests to this server
+ * could reveal which files exist, so the policy blocks them along with external sources.
+ * Only this app may frame it. Company mode also disables script execution and local-file embedding.
  * What it takes from its own folder (a screenshot beside the report, its stylesheet and script)
  * is put into the page before it is sent (`pageWithLocalFiles`), so it still asks for nothing.
  */
@@ -126,12 +127,11 @@ const PAGE_POLICY = [
   "form-action 'none'",
   "frame-ancestors 'self'",
 ].join("; ");
+const COMPANY_PAGE_POLICY = PAGE_POLICY.replace("sandbox allow-scripts", "sandbox").replace("script-src 'unsafe-inline' 'unsafe-eval' data:", "script-src 'none'");
 
 /** A page's own files are put into it up to these sizes; a larger one is left as the page names it. */
 const EMBED_FILE_BYTES = 8 * 1024 * 1024;
 const EMBED_TOTAL_BYTES = 32 * 1024 * 1024;
-/** A page larger than this is sent as it is, without its files put into it. */
-const EMBED_PAGE_BYTES = 8 * 1024 * 1024;
 /** Distinct URLs a page may name; past this many the rest are left as they are (each is a filesystem lookup). */
 const EMBED_REFS = 1_000;
 
@@ -240,14 +240,14 @@ export function fileResponse(info: FileInfo, download: boolean, render = false):
     "cache-control": "private, no-store",
     "referrer-policy": "no-referrer",
   });
-  const page = !company && render && !download && isHtmlPage(info);
+  const page = render && !download && isHtmlPage(info) && !(company && info.size > EMBED_PAGE_BYTES);
   // a PDF is drawn by the browser's own viewer, which refuses a sandboxed document; its
   // scripts stay inside that viewer, never on this origin
-  if (page) headers.set("content-security-policy", PAGE_POLICY);
+  if (page) headers.set("content-security-policy", company ? COMPANY_PAGE_POLICY : PAGE_POLICY);
   else if (company || info.kind !== "pdf") headers.set("content-security-policy", "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'");
   // text shows as text, whatever its extension says it runs as
   const type = page ? "text/html; charset=utf-8" : info.kind === "text" && info.mime !== "image/svg+xml" ? "text/plain; charset=utf-8" : info.mime;
-  if (page && info.size <= EMBED_PAGE_BYTES) {
+  if (page && !company && info.size <= EMBED_PAGE_BYTES) {
     headers.set("content-type", type);
     return new Response(pageWithLocalFiles(info.path), { headers });
   }

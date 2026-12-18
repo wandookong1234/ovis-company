@@ -93,8 +93,9 @@ export interface PaneTerminalProps {
   agent?: string | null;
   /** the pane's live agent status: `working` turns composer sends into the queue */
   agentStatus?: AgentStatus;
-  /** an OmO pane's running background tasks: the composer's status line offers their list */
+  /** running background tasks: the composer's status line offers their list */
   backgroundTasks?: number;
+  activitySession?: string;
   /** the plan the pane's agent keeps (null on an offline PC): the composer's chip opens it */
   plan?: PlanSummary | null;
   /** the pane's turn ended on work still running in the background: the composer says BG */
@@ -149,6 +150,7 @@ export function PaneTerminal({
   title = null,
   agentStatus,
   backgroundTasks = 0,
+  activitySession,
   plan = null,
   backgroundWait = false,
   cwd = null,
@@ -2742,6 +2744,7 @@ export function PaneTerminal({
       if (direction === null || event.defaultPrevented || !activeRef.current || !presentedRef.current || !chatViewRef.current || modalOpen()
           || isAppShortcut(event, shortcutSettings.current) || pageScroll.current === null) return;
       const target = event.target;
+      if (document.querySelector(".pane-column[inert]") || (target instanceof Element && target.closest("#right-side-panel"))) return;
       if (target instanceof Element && target.closest("input, textarea, [contenteditable=true]") && !target.matches(".composer-text")) return;
       event.preventDefault();
       event.stopPropagation();
@@ -3072,6 +3075,7 @@ export function PaneTerminal({
           agent={agent}
           agentStatus={agentStatus}
           backgroundTasks={backgroundTasks}
+          activitySession={activitySession}
           plan={plan}
           backgroundWait={backgroundWait}
           metadata={chatMetadata?.pane === paneId ? chatMetadata.value : null}

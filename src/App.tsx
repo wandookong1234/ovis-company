@@ -1,7 +1,7 @@
 import { browserStorage, companySession, machineEvents } from "./lib/companySession.ts";
 import { localOnly } from "./lib/localOnly.ts";
 import { type CSSProperties, type DragEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Bell, Ellipsis, FolderOpen, Link, Menu, MessageSquare, PanelLeft, Search, SquareTerminal, X } from "lucide-react";
+import { Bell, Ellipsis, FolderOpen, Link, Menu, MessageSquare, PanelLeft, PanelRight, Search, SquareTerminal, X } from "lucide-react";
 
 import type { AgentStatus, ServerMessage, AccessRefusal, HealthAuth, HerdrPane } from "../shared/protocol.ts";
 import { ApiError, authenticate, fetchHealth, fetchBridgeHealth, fetchMachines, fetchSession, pairDevice, routeMissing, sendTestPush, signOut, splitPane, zoomPane, type HealthInfo } from "./lib/api.ts";
@@ -38,7 +38,7 @@ import { applyPaneStatus } from "./lib/snapshot.ts";
 import { rosterPanes } from "./lib/dagPane.ts";
 import { SnapshotRequests } from "./lib/snapshotRequests.ts";
 import { alertPrefs, useSettings } from "./lib/settings.ts";
-import { useShortcuts } from "./lib/shortcuts.ts";
+import { formatKeys, shortcutDisplayKeys, useShortcuts } from "./lib/shortcuts.ts";
 import { useMediaQuery } from "./lib/useMediaQuery.ts";
 import { PaneLenses } from "./lib/paneLens.ts";
 import { paneContextPress } from "./lib/paneCanvas.ts";
@@ -64,7 +64,10 @@ import { folderQueryFor } from "./lib/paletteFolders.ts";
 import { FileViewer } from "./components/FileViewer.tsx";
 import { RepoDiffViewer } from "./components/RepoDiffViewer.tsx";
 import { OpenFileContext } from "./lib/filePaths.ts";
-import { useFileViewer } from "./lib/useFileViewer.ts";
+import { useFileViewer, type FilePreview } from "./lib/useFileViewer.ts";
+import { SidePanel } from "./components/SidePanel.tsx";
+import { closeSitePreviewWindows } from "./components/SitePreview.tsx";
+import { SIDE_PANEL_DEFAULT, SIDE_PANEL_NARROW, storedSidePanel, storeSidePanel } from "./lib/sidePanel.ts";
 import { useRepoDiffViewer } from "./lib/useRepoDiffViewer.ts";
 import { useT } from "./lib/i18n.ts";
 import { markSelection, selectionStill, type SelectionMark } from "./lib/selectionMark.ts";
@@ -374,7 +377,69 @@ export function App() {
   const paneActionsRef = useRef<((target: HerdrPane) => RowMenuItem[]) | null>(null);
   // the Files dialog, and the file open in the viewer (a path as the chat or the dialog gave it)
   const [filesOpen, setFilesOpen] = useState(false);
-  const { viewing, openFile, closeFile } = useFileViewer();
+  const { viewing, openFile, closeFile, panelViewing, openPanelFile, closePanelFile } = useFileViewer();
+  const [sidePanel, setSidePanel] = useState(storedSidePanel);
+  const narrowPanel = useMediaQuery(SIDE_PANEL_NARROW);
+  const sidePanelToggle = useRef<HTMLButtonElement>(null);
+  const panelPreviousFocus = useRef<HTMLElement | null>(null);
+  const restorePanelFocus = useRef(false);
+  const pointerPanelFocus = useRef<HTMLElement | null>(null);
+  const closeSidePanel = useCallback(() => {
+    restorePanelFocus.current = true;
+    setSidePanel((value) => ({ ...value, open: false }));
+  }, []);
+  useLayoutEffect(() => {
+    if (sidePanel.open || !restorePanelFocus.current) return;
+    restorePanelFocus.current = false;
+    if (document.querySelector('[aria-modal="true"]')) return;
+    const previous = panelPreviousFocus.current;
+    const target = previous?.isConnected && !previous.closest("[inert]") && previous !== document.body ? previous : sidePanelToggle.current;
+    target?.focus({ preventScroll: true });
+    if (document.activeElement !== target) sidePanelToggle.current?.focus({ preventScroll: true });
+  }, [sidePanel.open]);
+  const toggleSidePanel = useCallback(() => {
+    setDrawerOpen(false);
+    if (sidePanel.open) closeSidePanel();
+    else {
+      panelPreviousFocus.current = pointerPanelFocus.current ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+      pointerPanelFocus.current = null;
+      setSidePanel((value) => ({ ...value, open: true }));
+    }
+  }, [sidePanel.open, closeSidePanel]);
+  useEffect(() => {
+    if (locked === false && (!localOnly() || companySession())) storeSidePanel(sidePanel);
+    else if (locked === true) {
+      closeSitePreviewWindows();
+      if (localOnly()) {
+        setSidePanel(SIDE_PANEL_DEFAULT);
+        if (settings.companySitePreview) updateSettings({ companySitePreview: false });
+      }
+      closePanelFile();
+    }
+  }, [locked, sidePanel, closePanelFile, settings.companySitePreview, updateSettings]);
+  useEffect(() => {
+    if (!sidePanel.open) return;
+    const onEscape = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229 || document.querySelector('[role="dialog"], [role="alertdialog"], dialog:modal')) return;
+      if (!narrowPanel && !document.getElementById("right-side-panel")?.contains(document.activeElement)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeSidePanel();
+    };
+    window.addEventListener("keydown", onEscape, true);
+    return () => window.removeEventListener("keydown", onEscape, true);
+  }, [sidePanel.open, narrowPanel, closeSidePanel]);
+  const previewInPanel = useCallback((preview: FilePreview) => {
+    openPanelFile(preview);
+    setSidePanel((value) => ({ ...value, tab: "preview" }));
+  }, [openPanelFile]);
+  const openChatFile = useCallback((preview: FilePreview) => {
+    if (sidePanel.open) previewInPanel(preview);
+    else openFile(preview);
+  }, [sidePanel.open, previewInPanel, openFile]);
+  const viewChatFile = useCallback((path: string) => {
+    openChatFile({ path, paneId: selectedPaneId, machineId: selectedMachineId });
+  }, [openChatFile, selectedPaneId, selectedMachineId]);
   const viewFile = useCallback((path: string) => {
     openFile({ path, paneId: selectedPaneId, machineId: selectedMachineId });
   }, [openFile, selectedPaneId, selectedMachineId]);
@@ -1245,8 +1310,12 @@ export function App() {
         addPcFocusReturn.current = true;
         setMachineDialog("new");
       },
+      toggleSidePanel,
       toggleSidebar: () => {
-        if (window.matchMedia("(max-width: 768px)").matches) setDrawerOpen((open) => !open);
+        if (window.matchMedia("(max-width: 768px)").matches) {
+          setSidePanel((value) => value.open ? { ...value, open: false } : value);
+          setDrawerOpen((open) => !open);
+        }
         else setSidebarCollapsed((collapsed) => !collapsed);
       },
       toggleTheme: () => updateSettings({ theme: resolvedTheme === "dark" ? "light" : "dark" }),
@@ -1275,7 +1344,7 @@ export function App() {
         void zoomPane(paneId, mode, machineId).then(() => void load()).catch((err) => layoutRefused("pane zoom failed", err));
       } : null,
     }),
-    [selectPane, selectedPaneId, selectedMachineId, setView, view, updateSettings, resolvedTheme, canSignOut, lock, bellVisible, bell.run, enableNotifications, load, layoutRefused, lenses],
+    [selectPane, selectedPaneId, selectedMachineId, setView, view, updateSettings, resolvedTheme, canSignOut, lock, bellVisible, bell.run, enableNotifications, load, layoutRefused, lenses, toggleSidePanel],
   );
 
   useShortcuts(actions, locked === false);
@@ -1374,7 +1443,7 @@ export function App() {
             aria-label={t(drawerOpen ? "Close workspace list" : "Open workspace list")}
             aria-expanded={drawerOpen}
             aria-controls="workspace-drawer"
-            onClick={() => setDrawerOpen((open) => !open)}
+            onClick={() => { setSidePanel((value) => value.open ? { ...value, open: false } : value); setDrawerOpen((open) => !open); }}
           >
             {drawerOpen ? <X /> : <Menu />}
           </button>
@@ -1444,6 +1513,12 @@ export function App() {
             <span className="conn-text">{connWord}</span>
           </span>
           {!targetHerdr && <span className="pill pill-offline">{t("herdr offline")}</span>}
+          <button ref={sidePanelToggle} type="button" className="icon-button side-panel-toggle"
+            aria-label={t("Toggle side panel")} aria-expanded={sidePanel.open} aria-pressed={sidePanel.open} aria-controls={sidePanel.open ? "right-side-panel" : undefined}
+            title={[t("Toggle side panel"), formatKeys(shortcutDisplayKeys("toggle-side-panel", settings.shortcutOverrides)).join("+")].filter(Boolean).join(" · ")}
+            onPointerDown={() => { pointerPanelFocus.current = !sidePanel.open && document.activeElement instanceof HTMLElement ? document.activeElement : null; }}
+            onPointerCancel={() => { pointerPanelFocus.current = null; }}
+            onClick={(event) => { if (event.detail === 0) pointerPanelFocus.current = null; toggleSidePanel(); }}><PanelRight aria-hidden="true" /></button>
           <span className="header-more">
             <button
               type="button"
@@ -1478,8 +1553,8 @@ export function App() {
         )}
       </header>
 
-      <div className="app-body">
-        <aside id="workspace-drawer" className={`sidebar${drawerOpen ? " is-open" : ""}`}>
+      <div className={`app-body${sidePanel.open ? " has-side-panel" : ""}`}>
+        <aside id="workspace-drawer" inert={sidePanel.open && narrowPanel} className={`sidebar${drawerOpen ? " is-open" : ""}`}>
           {error && <div className="error-state" role="alert"><p>{error}</p><button className="btn" onClick={() => void load()}>{t("Retry")}</button></div>}
           {/* a sidebar that cannot be drawn leaves the panes working */}
           <RenderBoundary resetKey={null} fallback={(retry) => <RegionCrash message={t("The sidebar can't be shown.")} retry={retry} />}>
@@ -1493,8 +1568,8 @@ export function App() {
         <div className={`scrim${drawerOpen ? " is-open" : ""}`} aria-hidden="true" onClick={() => setDrawerOpen(false)} />
 
         {/* a file path in the chat opens in the viewer, relative to the selected pane's folder */}
-        <OpenFileContext.Provider value={selectedPaneId !== null ? viewFile : null}>
-        <div className={`pane-column${chatShown ? " is-chat" : ""}`}>
+        <OpenFileContext.Provider value={selectedPaneId !== null ? viewChatFile : null}>
+        <div inert={sidePanel.open && narrowPanel} className={`pane-column${chatShown ? " is-chat" : ""}`}>
         {/* over the pane only: a bar across the window would cut the sidebar off from its top row in the header */}
         <UpdateNotice updates={updates} onOpen={() => { setSettingsSection("updates"); setSettingsOpen(true); }} />
         <TelemetryNotice enabled={locked === false && !localOnly()} onOpen={() => { setSettingsSection("updates"); setSettingsOpen(true); }} />
@@ -1583,7 +1658,7 @@ export function App() {
                   <div id={slotPanelId} className="terminal-tabpanel" role={slotPanelLabel === null ? undefined : "tabpanel"} aria-label={slotPanelLabel ?? undefined}>
                   <PaneCanvas key={machineId} snapshot={slotSnapshot} pane={pane} selectedPaneId={paneId} onSelect={onSelect} onChanged={actions.refresh} actionsRef={active ? paneActionsRef : undefined}
                     onOpenInHalf={wideScreen ? (id, side) => dockSide({ machineId, paneId: id }, side) : undefined}
-                    renderPane={(item, itemActive, herdrSplit) => <OpenFileContext.Provider value={item ? (path) => openFile({ path, paneId: item.pane_id, machineId }) : null}>
+                    renderPane={(item, itemActive, herdrSplit) => <OpenFileContext.Provider value={item ? (path) => openChatFile({ path, paneId: item.pane_id, machineId }) : null}>
                       <PaneTerminal
                         title={item ? displayPaneTitle(item) : active ? selectedTitle : null}
                         // Wait for the roster before attaching: the loading placeholder is replaced
@@ -1595,6 +1670,7 @@ export function App() {
                         agent={item?.agent ?? null}
                         agentStatus={item?.agent_status}
                         backgroundTasks={item?.background_tasks ?? 0}
+                        activitySession={item?.agent === "opencode" ? item.agent_session?.value ?? "" : undefined}
                         // an offline PC's cached plan cannot be read
                         plan={machine?.state === "connected" ? (item as HerdrPane | undefined)?.plan ?? null : null}
                         backgroundWait={item?.background_wait === true}
@@ -1630,6 +1706,17 @@ export function App() {
         </div>
         </div>
         </OpenFileContext.Provider>
+        {sidePanel.open && <SidePanel preference={sidePanel} narrow={narrowPanel} paneId={selectedPaneId} machineId={selectedMachineId}
+          cwd={selectedPane?.foreground_cwd ?? selectedPane?.cwd ?? null}
+          rootHint={selectedWorkspace?.worktree?.checkout_path ?? null}
+          preview={panelViewing !== null ? <MachineContext.Provider value={panelViewing.machineId}>
+            <FileViewer embedded key={JSON.stringify([panelViewing.machineId, panelViewing.paneId, panelViewing.path])} path={panelViewing.path}
+              paneId={panelViewing.paneId} onClose={closePanelFile} onOpen={(path) => previewInPanel({ ...panelViewing, path })} />
+          </MachineContext.Provider> : null}
+          onTab={(tab) => setSidePanel((value) => ({ ...value, tab }))}
+          onWidth={(width) => setSidePanel((value) => ({ ...value, width }))}
+          onClose={closeSidePanel}
+          onOpen={(path) => previewInPanel({ path, paneId: selectedPaneId, machineId: selectedMachineId })} />}
       </div>
 
       <MachineContext.Provider value={newSessionMachineId}><NewSessionDialog

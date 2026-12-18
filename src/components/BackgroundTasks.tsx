@@ -23,7 +23,7 @@ const NODE_ICONS: Record<OmoRunNode["state"], ComponentType<LucideProps>> = {
 
 /**
  * The status line's one chip for what the agent works through besides its answer: the plan it
- * keeps (Claude Code's task list, Codex's checklist: `plan`, read again while open) and its
+ * keeps (Claude Code's task list, Codex's checklist, OpenCode's todos: `plan`, read again while open) and its
  * background tasks. Shown while there is a plan, or as below for the tasks; one list holds both.
  *
  * The background tasks: opens what OmO's background tasks are and how far they got.
@@ -32,10 +32,10 @@ const NODE_ICONS: Record<OmoRunNode["state"], ComponentType<LucideProps>> = {
  * ended is one line that says how many ended and how many went wrong, and opens on request.
  * The server keeps the newest ten ended tasks and five ended workflows of the last day, so the
  * line counts those, and says "recently", not "in the last day".
- * A Claude pane's tasks are its subagents. Most Claude panes have none, so it asks when
+ * Claude Code and OpenCode panes' tasks are their subagents. Most have none, so it asks when
  * the pane is shown (and when its count changes), and appears only when there are or were some.
  */
-export function BackgroundTasks({ paneId, count, omo, claude = false, plan = null }: { paneId: string; count: number; omo: boolean; claude?: boolean; plan?: PlanSummary | null }) {
+export function BackgroundTasks({ paneId, count, omo, discover = false, plan = null }: { paneId: string; count: number; omo: boolean; discover?: boolean; plan?: PlanSummary | null }) {
   const t = useT();
   const { fetchPaneOmoActivity, fetchPanePlan } = useMachineApi();
   const [open, setOpen] = useState(false);
@@ -44,7 +44,7 @@ export function BackgroundTasks({ paneId, count, omo, claude = false, plan = nul
   const [seen, setSeen] = useState(count > 0);
   useEffect(() => { if (count > 0) setSeen(true); }, [count]);
   useEffect(() => {
-    if (!claude || count > 0) return;
+    if (!discover || count > 0) return;
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     // The server answers within a second with what it knows, so a pane whose session it is still
@@ -57,7 +57,7 @@ export function BackgroundTasks({ paneId, count, omo, claude = false, plan = nul
     ask(3);
     return () => { alive = false; clearTimeout(timer); };
     // asked when the pane is shown and again when its count changes
-  }, [claude, paneId, count]);
+  }, [discover, paneId, count]);
   const [tasks, setTasks] = useState<OmoTask[] | null>(null);
   const [runs, setRuns] = useState<OmoRun[]>([]);
   const [failed, setFailed] = useState(false);

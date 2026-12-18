@@ -12,6 +12,7 @@ import { TextFileView } from "./TextFileView.tsx";
 import { MarkdownImageContext } from "./Markdown.tsx";
 
 import type { FileInfo } from "../../shared/protocol.ts";
+import { EMBED_PAGE_BYTES } from "../../shared/html-page.ts";
 import { ApiError } from "../lib/api.ts";
 import { formatBytes } from "../lib/bridgeProgress.ts";
 import { LOCAL_MACHINE, paneStorageId } from "../../shared/machines.ts";
@@ -73,6 +74,8 @@ export interface FileViewerProps {
   onOpen?: (path: string) => void;
   /** the document is the page (a markdown file's own tab, FileReader): no dialog, nothing to close */
   page?: boolean;
+  /** embedded in the app's right panel */
+  embedded?: boolean;
 }
 
 /**
@@ -113,7 +116,7 @@ function selectSource(element: HTMLElement): void {
  * A file an agent wrote, opened in the browser: images, video and audio (streamed, so they
  * play and seek at once), PDFs, HTML pages, and the start of a text file (markdown drawn, its images read through the file endpoint). Anything can be downloaded.
  */
-export function FileViewer({ path: asked, paneId, onClose, onOpen, keyboardActive = true, page = false }: FileViewerProps) {
+export function FileViewer({ path: asked, paneId, onClose, onOpen, keyboardActive = true, page = false, embedded = false }: FileViewerProps) {
   const t = useT();
   const locale = useLocale();
   const { fetchFileInfo, fileUrl, fetchDirectories } = useMachineApi();
@@ -130,7 +133,7 @@ export function FileViewer({ path: asked, paneId, onClose, onOpen, keyboardActiv
   // an HTML page shows as the page, or as its source when asked
   const [source, setSource] = useState(false);
   // Escape closes it, Tab stays in it, and the focus goes back to the row that opened it
-  const surface = useFocusTrap<HTMLElement>(!page);
+  const surface = useFocusTrap<HTMLElement>(!page && !embedded);
   // Settings → Chat width, Default: the Preview is as wide as the chat of the pane that opened it
   useOpeningPaneLane(surface, paneId === null ? null : paneStorageId(machineId, paneId));
   // a kind, not a message: it is said in the language of the moment it shows
@@ -159,7 +162,7 @@ export function FileViewer({ path: asked, paneId, onClose, onOpen, keyboardActiv
     if (sourceRef.current) selectSource(sourceRef.current);
   }, [mode, loaded, source, selectable]);
 
-  useSheetSwipe(surface, page ? null : onClose);
+  useSheetSwipe(surface, page || embedded ? null : onClose);
   useEffect(() => setPath(asked), [asked]);
   useEffect(() => setSource(target.line !== null), [path, target.line]);
 
@@ -205,14 +208,14 @@ export function FileViewer({ path: asked, paneId, onClose, onOpen, keyboardActiv
   }, [target.path, paneId, fetchFileInfo, fileUrl, fetchDirectories, remote]);
 
   useEffect(() => {
-    if (!keyboardActive || page) return;
+    if (!keyboardActive || page || embedded) return;
     // the FilesDialog beneath listens on window too (and stands down while this is open); this
     // one is the topmost overlay, so it takes the key, unless a native modal (Add PC) is over it
     /** Escape closes the viewer from anywhere in it. */
     const onKey = (event: KeyboardEvent): void => { if (event.key === "Escape" && !nativeModalOver(surface.current)) onClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, keyboardActive, page]);
+  }, [onClose, keyboardActive, page, embedded]);
 
   // the file found (a bare name may have been found deeper in the folder), else as asked
   const url = fileUrl(info?.path ?? target.path, paneId);
@@ -221,8 +224,12 @@ export function FileViewer({ path: asked, paneId, onClose, onOpen, keyboardActiv
   const mediaUrl = useResourceUrl(mediaPath, info?.kind === "image", streaming) ?? undefined;
   // drawn by its own script in a sandbox with no origin and no network (server/file-view.ts); a PC
   // whose bridge predates `render` answers with the source, which the frame shows as text
-  const htmlPage = !localOnly() && info !== null && info.kind === "text" && info.mime === "text/html";
+  const htmlPage = info !== null && info.kind === "text" && info.mime === "text/html";
   const pageUrl = `${url}&render=1`;
+  // company mode sends a page whole, so a large one is read as source instead, in part
+  const pageTooLarge = htmlPage && localOnly() && info.size > EMBED_PAGE_BYTES;
+  const pageShown = htmlPage && !source && !pageTooLarge;
+  const renderedPageUrl = useResourceUrl(pageShown ? pageUrl : null);
   const modes = <div className="segmented file-viewer-modes" role="group" aria-label={t("Show the HTML file as")}>
     <button type="button" aria-pressed={!source} onClick={() => setSource(false)}>{t("Page")}</button>
     <button type="button" aria-pressed={source} onClick={() => setSource(true)}>{t("Source")}</button>
@@ -234,7 +241,7 @@ export function FileViewer({ path: asked, paneId, onClose, onOpen, keyboardActiv
   const previewRefused = preview.status === "failed";
   const previewable = hasPreview(language) && !previewRefused;
   const view = previewable && mode === "preview" ? "markdown" : "code";
-  const codeShown = textFile && loaded !== null && view === "code" && (!htmlPage || source);
+  const codeShown = textFile && loaded !== null && view === "code" && !pageShown;
   // the source as shown (a cut prefix without the row after its final newline): past
   // VIRTUAL_SOURCE_LINES it is the virtualizer's rows, colored in its worker while small enough
   // (virtualHighlightable), else plain with the notice; below, CodeLines
@@ -249,7 +256,7 @@ export function FileViewer({ path: asked, paneId, onClose, onOpen, keyboardActiv
   const { stem, extension } = pathParts(info?.name ?? shownPath);
   const { folder } = pathParts(shownPath);
   // what holds for the whole file is said with its size, where it is seen first, not after a megabyte of text
-  const cutShort = textFile && (!htmlPage || source) && loaded !== null && loaded.truncated;
+  const cutShort = textFile && !pageShown && loaded !== null && loaded.truncated;
   const budget = textFile ? readBudget(language, info.size) : null;
   // a cut at the byte budget is told in sizes; one at the line cap in lines; one by the deadline
   // (a slow link) only says part is shown, since its size is not the budget's
@@ -304,12 +311,14 @@ export function FileViewer({ path: asked, paneId, onClose, onOpen, keyboardActiv
         if (localOnly()) return <p className="file-viewer-note">{t("Download to open this file.")}{" "}{localOnly() && "다운로드한 PDF는 승인된 오프라인 뷰어에서 여세요."}</p>;
         return <iframe className="file-viewer-pdf" src={url} title={info.name} />;
       case "text":
-        if (htmlPage && !source) return <>
+        if (pageShown) return <>
           {modes}
-          <iframe className="file-viewer-page" src={pageUrl} sandbox="allow-scripts" title={info.name} />
+          {localOnly() && <p className="file-viewer-note">{t("External resources are hidden in company mode.")}</p>}
+          {renderedPageUrl && <iframe className="file-viewer-page" src={renderedPageUrl} sandbox={localOnly() ? "" : "allow-scripts"} referrerPolicy="no-referrer" title={info.name} />}
         </>;
         return <>
-          {htmlPage && modes}
+          {htmlPage && !pageTooLarge && modes}
+          {pageTooLarge && <p className="file-viewer-note">{t("Company mode shows HTML files over {size} as source.", { size: formatBytes(EMBED_PAGE_BYTES) })}</p>}
           {loaded === null || (view === "markdown" && preview.status !== "ready")
           ? <p className="file-viewer-note">{t("Opening…")}</p>
           // a text the renderer cannot draw fails here, not the app: the header (Show source, Open raw file,
@@ -368,6 +377,12 @@ export function FileViewer({ path: asked, paneId, onClose, onOpen, keyboardActiv
   // a virtualized source fills the viewer: its rows are a window the user scrolls, so the body
   // takes a definite height for the scroll root to fill, instead of growing with the text
   const bodyClass = virtual !== null && view === "code" ? "file-viewer-body file-viewer-body-virtual" : "file-viewer-body";
+  if (embedded) return (
+    <section ref={surface} className="file-viewer-embedded" aria-label={info?.name ?? path}>
+      {header}
+      <div className={bodyClass}>{body}</div>
+    </section>
+  );
   if (page) return (
     <main ref={surface} className="file-reader">
       {header}

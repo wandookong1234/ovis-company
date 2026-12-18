@@ -499,7 +499,7 @@ export interface ConversationMetadata {
   context?: { used: number; window: number | null };
 }
 
-/** One background task of an OmO session, or one subagent of a Claude Code session (GET /api/pane/omo-tasks), from OmO's task record or the subagent's files. */
+/** One background task of an OmO session, or a Claude Code or OpenCode subagent (GET /api/pane/omo-tasks). */
 export interface OmoTask {
   id: string;
   /** the task's summary, else its description or name */
@@ -545,7 +545,7 @@ export interface OmoActivity {
 
 /**
  * One step of the plan an agent keeps for its session (GET /api/pane/plan): a task of Claude
- * Code's task list (`TaskCreate`/`TaskUpdate`), or an item of Codex's `update_plan` checklist.
+ * Code's task list (`TaskCreate`/`TaskUpdate`), an item of Codex's `update_plan` checklist, or an OpenCode todo.
  */
 export interface PlanStep {
   id: string;
@@ -692,6 +692,13 @@ export interface CreateDirectoryRequest {
 export interface DirectoryCreated {
   /** the folder made, absolute */
   path: string;
+}
+
+/** GET /api/fs/harness: file names discovered from the requested pane's working directory. */
+export interface HarnessListing {
+  root: string;
+  files: { path: string; relative: string }[];
+  truncated: boolean;
 }
 
 /** How the file viewer shows a file. */

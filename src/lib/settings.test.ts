@@ -705,3 +705,11 @@ describe("shared settings", () => {
   });
 });
 
+
+it("company site previews are opt-in, device-local and omitted from telemetry", () => {
+  expect(sanitizeSettings({}).companySitePreview).toBe(false);
+  expect(sanitizeSettings({ companySitePreview: "true" }).companySitePreview).toBe(false);
+  expect(sanitizeSettings({ companySitePreview: true }).companySitePreview).toBe(true);
+  expect(SETTING_SCOPE.companySitePreview).toBe("device");
+  expect(telemetrySettingsSnapshot(DEFAULT_SETTINGS)).not.toHaveProperty("companySitePreview");
+});

@@ -39,6 +39,7 @@ export interface AppActions {
   /** the Add PC dialog, from Settings → Remote PCs and the palette; Settings closes first */
   openAddPc: () => void;
   toggleSidebar: () => void;
+  toggleSidePanel: () => void;
   /** flips dark/light (a `system` setting becomes the opposite of the resolved theme) */
   toggleTheme: () => void;
   /** Sign out of token/device authentication; null for automatic local/Tailscale access. */

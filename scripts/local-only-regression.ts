@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { chromium } from "playwright-core";
+import { openSettingsPage } from "./settings-page.ts";
 import { CompanyAuth } from "../server/company-auth.ts";
 import { createServer } from "../server/index.ts";
 
@@ -39,11 +40,22 @@ const fixture = Bun.listen({
 process.env["HERDR_SOCKET"] = socket;
 delete process.env["HERDR_WEB_TOKEN"];
 delete process.env["HERDR_WEB_LOCAL_ONLY"];
+// Until a test supplies its own store, there is no file to read.
+process.env["OPENCODE_DB"] = ":memory:";
 
 let observedForeignCookie = false;
 const other = Bun.serve({
   hostname: "127.0.0.1", port: 0,
-  fetch(request) { observedForeignCookie ||= request.headers.has("cookie"); return new Response("other local port"); },
+  fetch(request) {
+    observedForeignCookie ||= request.headers.has("cookie");
+    const url = new URL(request.url);
+    if (url.pathname === "/site") {
+      const app = JSON.stringify(url.searchParams.get("app") ?? "");
+      return new Response(`<h1>Local development site</h1><pre id="probe">waiting</pre><script>
+      (async()=>{const result={};for(const [name,read] of Object.entries({parent:()=>top.document.title,session:()=>sessionStorage.length,local:()=>localStorage.length,cookie:()=>document.cookie})){try{read();result[name]='readable'}catch{result[name]='blocked'}}try{await fetch(${app}+'/api/session',{credentials:'include'});result.api='readable'}catch{result.api='blocked'}document.querySelector('#probe').textContent=JSON.stringify(result)})();</script>`, { headers: { "content-type": "text/html" } });
+    }
+    return new Response("other local port");
+  },
 });
 const servers: ReturnType<typeof createServer>[] = [];
 let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
@@ -293,6 +305,145 @@ try {
       panes.length = 0;
     }
   });
+  await check("company side panel renders static HTML, gates loopback sites and clears tab preferences on sign-out", async () => {
+    const workspaceId = "fixture-workspace", tabId = "fixture-tab", paneId = "fixture-pane";
+    const project = join(state, "panel-project");
+    mkdirSync(join(project, ".git"), { recursive: true });
+    mkdirSync(join(project, ".codex"));
+    writeFileSync(join(project, "AGENTS.md"), "# Fixture project\nLocal harness instructions.");
+    writeFileSync(join(project, ".codex", "example.html"), '<h1>HTML source fixture</h1><script>document.body.dataset.scriptRan="yes";fetch("/api/session")</script>');
+    writeFileSync(join(project, ".codex", "auth.json"), "fixture-only");
+    writeFileSync(join(project, ".codex", "large.html"), "<h1>large HTML fixture</h1>\n" + "<p>row</p>\n".repeat(800_000));
+    const priorPane = replies["pane.get"]!;
+    const pane = { pane_id: paneId, tab_id: tabId, workspace_id: workspaceId, label: "OpenCode", cwd: project, foreground_cwd: project, focused: true, agent: "opencode", agent_status: "idle" };
+    replies["pane.get"] = { pane };
+    workspaces.push({ workspace_id: workspaceId, label: "QA", active_tab_id: tabId, focused: true, pane_count: 1, tab_count: 1, number: 1 });
+    tabs.push({ tab_id: tabId, workspace_id: workspaceId, label: "QA", focused: true, pane_count: 1, number: 1 });
+    panes.push(pane);
+    const page = await context.newPage();
+    const preference = "herdr-web-ui:side-panel";
+    try {
+      await page.setViewportSize({ width: 410, height: 820 });
+      await page.addInitScript(() => {
+        if (!sessionStorage.getItem("herdr-web-ui:settings")) sessionStorage.setItem("herdr-web-ui:settings", JSON.stringify({ language: "en" }));
+      });
+      const code = randomBytes(32).toString("hex");
+      const at = start({ companyLaunchToken: code });
+      await page.goto(at + "/#auth=" + code);
+      const panel = page.locator("#right-side-panel");
+      await page.getByRole("button", { name: "Toggle side panel" }).click();
+      await panel.getByRole("button", { name: "Harness", exact: true }).click();
+      await panel.getByRole("button", { name: "AGENTS.md", exact: true }).waitFor();
+      await panel.getByText(".codex", { exact: true }).click();
+      assert.equal(await panel.getByRole("button", { name: "auth.json" }).count(), 0);
+      await panel.getByRole("button", { name: "example.html" }).click();
+      const htmlFrame = panel.locator("iframe.file-viewer-page");
+      await htmlFrame.waitFor();
+      assert.equal(await htmlFrame.getAttribute("sandbox"), "");
+      const content = htmlFrame.contentFrame();
+      await content.getByRole("heading", { name: "HTML source fixture" }).waitFor();
+      assert.equal(await content.locator("body").getAttribute("data-script-ran"), null);
+      const frame = await (await htmlFrame.elementHandle())!.contentFrame();
+      const isolation = await frame!.evaluate(async (app) => {
+        const blocked = (read: () => unknown) => { try { read(); return false; } catch { return true; } };
+        let api = false;
+        try { await fetch(app + "/api/session", { credentials: "include" }); } catch { api = true; }
+        return { parent: blocked(() => top!.document.title), session: blocked(() => sessionStorage.length), local: blocked(() => localStorage.length), cookie: blocked(() => document.cookie), api };
+      }, at);
+      assert.deepEqual(isolation, { parent: true, session: true, local: true, cookie: true, api: true });
+      await panel.getByRole("button", { name: "Source", exact: true }).click();
+      await panel.locator(".file-viewer-content").filter({ hasText: "HTML source fixture" }).waitFor();
+      assert.equal(await htmlFrame.count(), 0);
+      await panel.getByRole("button", { name: "Page", exact: true }).click();
+      await htmlFrame.contentFrame().getByRole("heading", { name: "HTML source fixture" }).waitFor();
+      // past the page limit company mode shows the source, not a frame
+      await panel.getByRole("button", { name: "Harness", exact: true }).click();
+      const large = panel.getByRole("button", { name: "large.html" });
+      if (!await large.isVisible()) await panel.getByText(".codex", { exact: true }).click();
+      await large.click();
+      await panel.getByText(/Company mode shows HTML files over .+ as source\./).waitFor();
+      await panel.locator(".file-viewer-content").filter({ hasText: "large HTML fixture" }).waitFor();
+      assert.equal(await htmlFrame.count(), 0);
+      assert.equal(await panel.getByRole("button", { name: "Page", exact: true }).count(), 0);
+      assert.equal(page.url(), at + "/");
+      assert.ok(!(await page.evaluate(() => JSON.stringify(history.state) ?? "")).includes(project));
+      assert.equal(await page.evaluate((key) => localStorage.getItem(key), preference), null);
+      assert.equal(await page.evaluate((key) => JSON.parse(sessionStorage.getItem(key)!).tab, preference), "preview");
+      assert.equal(await panel.getByRole("button", { name: "Site", exact: true }).count(), 0);
+      const siteAddress = other.url.href + "site?app=" + encodeURIComponent(at);
+      const sitePath = "/api/site-preview?" + new URLSearchParams({ url: siteAddress });
+      const activeId = await page.evaluate(() => sessionStorage.getItem("ovis-company-session")!);
+      const activeHeaders = authorized(at, activeId);
+      const issue = () => fetch(at + "/api/auth/ticket", { method: "POST", headers: activeHeaders, body: JSON.stringify({ path: sitePath }) });
+      assert.equal((await issue()).status, 403);
+      assert.equal((await fetch(at + sitePath, { headers: activeHeaders })).status, 403);
+      const shell = await fetch(at);
+      assert.match(shell.headers.get("content-security-policy")!, /frame-src 'self';/);
+      await panel.getByRole("button", { name: "Close side panel" }).click();
+      await page.keyboard.press("ControlOrMeta+Shift+Comma");
+      await openSettingsPage(page, "Chat");
+      const enable = page.getByRole("switch", { name: "Site preview" });
+      await enable.click();
+      await page.waitForFunction(() => JSON.parse(sessionStorage.getItem("herdr-web-ui:settings")!).companySitePreview === true);
+      await page.keyboard.press("Escape");
+      await page.getByRole("button", { name: "Toggle side panel" }).click();
+      await panel.getByRole("button", { name: "Site", exact: true }).click();
+      const input = panel.getByRole("textbox", { name: "Local site address" });
+      const open = panel.getByRole("button", { name: "Open", exact: true });
+      for (const invalid of [at, "http://example.invalid:3000", "http://0.0.0.0:3000", "https://127.0.0.1:3000", "http://user@localhost:3000"]) {
+        await input.fill(invalid); await open.click();
+        await panel.getByRole("alert").waitFor();
+        assert.equal(await panel.locator(".site-preview-frame").count(), 0);
+      }
+      await input.fill(siteAddress); await open.click();
+      const siteFrame = panel.locator(".site-preview-frame");
+      await siteFrame.waitFor();
+      assert.equal(await siteFrame.getAttribute("sandbox"), "allow-scripts allow-forms");
+      const inner = siteFrame.contentFrame().locator("iframe");
+      assert.equal(await inner.getAttribute("sandbox"), "allow-scripts allow-forms");
+      await inner.contentFrame().getByRole("heading", { name: "Local development site" }).waitFor();
+      const result = inner.contentFrame().locator("#probe");
+      await result.filter({ hasText: '"api":"blocked"' }).waitFor();
+      assert.deepEqual(JSON.parse((await result.textContent())!), { parent: "blocked", session: "blocked", local: "blocked", cookie: "blocked", api: "blocked" });
+      assert.equal(await panel.getByRole("button", { name: "Open in a new tab" }).count(), 0);
+      assert.equal(page.url(), at + "/");
+      assert.ok(!(await page.evaluate(() => JSON.stringify(history.state) ?? "")).includes(siteAddress));
+      assert.ok(!(await page.evaluate(() => JSON.stringify(sessionStorage))).includes(siteAddress));
+      assert.ok(!(await page.evaluate(() => JSON.stringify(localStorage))).includes(siteAddress));
+      const firstFrame = await siteFrame.getAttribute("src");
+      await panel.getByRole("button", { name: "Refresh" }).click();
+      await page.waitForFunction((initial) => document.querySelector(".site-preview-frame")?.getAttribute("src") !== initial, firstFrame);
+      await inner.contentFrame().getByRole("heading", { name: "Local development site" }).waitFor();
+      await panel.getByRole("button", { name: "Close side panel" }).click();
+      await page.keyboard.press("ControlOrMeta+Shift+Comma");
+      await openSettingsPage(page, "Chat");
+      await page.getByRole("switch", { name: "Site preview" }).click();
+      await page.waitForFunction(() => JSON.parse(sessionStorage.getItem("herdr-web-ui:settings")!).companySitePreview === false);
+      assert.equal((await issue()).status, 403);
+      // Disabling the setting revokes issued wrapper tickets as well.
+      assert.equal((await fetch(at + firstFrame!, { headers: { "sec-fetch-site": "same-origin" } })).status, 401);
+      await page.keyboard.press("Escape");
+      await page.getByRole("button", { name: "Toggle side panel" }).click();
+      assert.equal(await panel.getByRole("button", { name: "Site", exact: true }).count(), 0);
+      await panel.getByRole("button", { name: "Harness", exact: true }).click();
+      await page.reload();
+      await panel.getByRole("button", { name: "AGENTS.md", exact: true }).waitFor();
+      await panel.getByRole("button", { name: "Close side panel" }).click();
+      await page.keyboard.press("ControlOrMeta+Shift+Comma");
+      await openSettingsPage(page, "About");
+      await page.getByRole("button", { name: "Sign out", exact: true }).click();
+      await page.getByRole("alertdialog", { name: "Sign out of this browser?" }).getByRole("button", { name: "Sign out", exact: true }).click();
+      await page.getByTestId("token-gate").waitFor();
+      assert.equal(await page.evaluate((key) => sessionStorage.getItem(key), preference), null);
+      assert.equal(await page.evaluate((key) => localStorage.getItem(key), preference), null);
+    } finally {
+      await page.close();
+      replies["pane.get"] = priorPane;
+      workspaces.length = 0;
+      tabs.length = 0;
+      panes.length = 0;
+    }
+  });
   await check("old service worker is unregistered, its cache erased, sign-in stopped", async () => {
     const old = Bun.serve({
       hostname: "127.0.0.1", port: 0,
@@ -324,6 +475,95 @@ try {
     assert.equal(await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length), 0);
     assert.equal(await page.evaluate(() => sessionStorage.getItem("ovis-company-session")), null);
     assert.equal((await login(at, code)).status, 200);
+  });
+  await check("OpenCode company chip shows child activity and todos, then updates on completion", async () => {
+    const path = join(state, "background-fixture.db");
+    using db = new Database(path);
+    db.exec(`PRAGMA journal_mode = WAL;
+      CREATE TABLE session (id text PRIMARY KEY, parent_id text, title text, time_created integer, time_updated integer, revert text);
+      CREATE TABLE message (id text PRIMARY KEY, session_id text, time_created integer, time_updated integer, data text);
+      CREATE TABLE part (id text PRIMARY KEY, message_id text, session_id text, time_created integer, time_updated integer, data text);
+      CREATE TABLE todo (session_id text, content text, status text, priority text, position integer, time_created integer, time_updated integer, PRIMARY KEY(session_id, position));`);
+    const now = Date.now();
+    const addSession = db.query("INSERT INTO session VALUES (?, ?, ?, ?, ?, NULL)");
+    addSession.run("ses_parent", null, "Project checks", now - 90_000, now);
+    addSession.run("ses_inspect", "ses_parent", "Inspect API integration", now - 48_000, now);
+    addSession.run("ses_review", "ses_parent", "Review test results", now - 25_000, now);
+    const addMessage = db.query("INSERT INTO message VALUES (?, ?, ?, ?, ?)");
+    addMessage.run("msg_prompt", "ses_parent", now - 60_000, now - 60_000, JSON.stringify({ role: "user", time: { created: now - 60_000 } }));
+    db.query("INSERT INTO part VALUES ('prt_prompt', 'msg_prompt', 'ses_parent', ?, ?, ?)").run(now - 60_000, now - 60_000, JSON.stringify({ type: "text", text: "Review the project and run the checks." }));
+    addMessage.run("msg_inspect", "ses_inspect", now - 48_000, now, JSON.stringify({ role: "assistant", time: { created: now - 48_000 }, PRIVATE_MESSAGE: true }));
+    addMessage.run("msg_review", "ses_review", now - 25_000, now, JSON.stringify({ role: "assistant", time: { created: now - 25_000 }, PRIVATE_MESSAGE: true }));
+    const writeCall = (child: string, started: number, status: string) => db.query("INSERT OR REPLACE INTO part VALUES (?, 'msg_parent', 'ses_parent', ?, ?, ?)").run(`prt_${child}`, started, Date.now(), JSON.stringify({ type: "tool", tool: "task", state: { status, metadata: { sessionId: child }, time: { start: started, end: status === "completed" ? Date.now() : undefined }, output: "PRIVATE_CHILD_OUTPUT" } }));
+    writeCall("ses_inspect", now - 48_000, "running");
+    writeCall("ses_review", now - 25_000, "running");
+    const addTodo = db.query("INSERT INTO todo VALUES ('ses_parent', ?, ?, 'medium', ?, ?, ?)");
+    addTodo.run("Inspect existing implementation", "completed", 0, now, now);
+    addTodo.run("Run integration tests", "in_progress", 1, now, now);
+    addTodo.run("Summarize findings", "pending", 2, now, now);
+
+    const paneId = "fixture-pane", workspaceId = "fixture-workspace", tabId = "fixture-tab";
+    const pane = { pane_id: paneId, terminal_id: "fixture-terminal", tab_id: tabId, workspace_id: workspaceId, label: "OpenCode", cwd: state, foreground_cwd: state, focused: true, agent: "opencode", agent_status: "working", agent_session: { agent: "opencode", source: "herdr:opencode", kind: "id", value: "ses_parent" } };
+    const priorPane = replies["pane.get"]!;
+    replies["pane.get"] = { pane };
+    replies["pane.read"] = { read: { text: "OpenCode fixture\n  Working on the project…" } };
+    replies["pane.process_info"] = { process_info: { foreground_processes: [] } };
+    workspaces.push({ workspace_id: workspaceId, label: "QA", active_tab_id: tabId, focused: true, pane_count: 1, tab_count: 1, number: 1 });
+    tabs.push({ tab_id: tabId, workspace_id: workspaceId, label: "QA", focused: true, pane_count: 1, number: 1 });
+    panes.push(pane);
+    const page = await context.newPage();
+    try {
+      await page.setViewportSize({ width: 1280, height: 850 });
+      await page.addInitScript(() => {
+        if (!sessionStorage.getItem("herdr-web-ui:settings")) sessionStorage.setItem("herdr-web-ui:settings", JSON.stringify({ language: "en" }));
+      });
+      const code = randomBytes(32).toString("hex");
+      const at = start({ companyLaunchToken: code, opencodeDb: path });
+      const tasksPath = `/api/pane/omo-tasks?pane_id=${paneId}`;
+      const planPath = `/api/pane/plan?pane_id=${paneId}`;
+      assert.equal((await fetch(at + tasksPath)).status, 401);
+      assert.equal((await fetch(at + planPath)).status, 401);
+      await page.goto(at + "/#auth=" + code);
+      await page.getByRole("group", { name: "Pane view" }).getByRole("button", { name: "Chat", exact: true }).click();
+      const chip = page.locator(".bg-tasks-toggle");
+      await chip.filter({ hasText: "1/3" }).waitFor();
+      assert.equal(await chip.getAttribute("aria-label"), "Plan: 1 of 3 done · 2 background tasks");
+      const agentRow = page.locator(".agent-row-status");
+      assert.equal(await agentRow.getByTestId("background-tasks").getAttribute("aria-label"), "Background tasks running: 2");
+      assert.equal(await agentRow.getByTestId("plan-progress").getAttribute("aria-label"), "Plan: 1 of 3 done");
+      await chip.click();
+      const list = page.getByRole("dialog", { name: "Plan and background tasks" });
+      await list.getByText("Inspect API integration", { exact: false }).waitFor();
+      await list.getByText("Review test results", { exact: false }).waitFor();
+      await list.getByText("Run integration tests", { exact: true }).waitFor();
+      assert.equal(await list.locator(".bg-step.is-completed").count(), 1);
+      assert.equal(await list.locator(".bg-task.is-running").count(), 2);
+      const activity = await page.evaluate(async (path) => {
+        const token = sessionStorage.getItem("ovis-company-session");
+        return await (await fetch(path, { headers: { authorization: `Bearer ${token}` } })).json();
+      }, tasksPath);
+      assert.equal(activity.tasks.length, 2);
+      assert.ok(!JSON.stringify(activity).includes("PRIVATE_"));
+      assert.equal(activity.runs.length, 0);
+      if (process.env["UI_EVIDENCE_DIR"]) await page.screenshot({ path: join(process.env["UI_EVIDENCE_DIR"], "bg.png") });
+      writeCall("ses_inspect", now - 48_000, "completed");
+      db.exec("UPDATE todo SET status = 'completed' WHERE position = 1");
+      await page.waitForFunction(() => document.querySelector(".bg-tasks-toggle")?.getAttribute("aria-label") === "Plan: 2 of 3 done · 1 background task");
+      assert.equal(await agentRow.getByTestId("background-tasks").getAttribute("aria-label"), "Background tasks running: 1");
+      assert.equal(await agentRow.getByTestId("plan-progress").getAttribute("aria-label"), "Plan: 2 of 3 done");
+      await list.getByText("1 recently ended", { exact: true }).waitFor();
+      await list.getByText("1 recently ended", { exact: true }).click();
+      assert.equal(await list.locator(".bg-task.is-completed").filter({ hasText: "Inspect API integration" }).count(), 1);
+      await list.locator(".bg-step.is-completed").filter({ hasText: "Run integration tests" }).waitFor();
+    } finally {
+      await page.close();
+      replies["pane.get"] = priorPane;
+      delete replies["pane.read"];
+      delete replies["pane.process_info"];
+      panes.length = 0;
+      workspaces.length = 0;
+      tabs.length = 0;
+    }
   });
   await check("OpenCode conversation reads a local default store and OPENCODE_DB with usage disabled", async () => {
     const data = join(state, ".local", "share", "opencode");

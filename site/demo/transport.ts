@@ -10,7 +10,8 @@
  * pane replays a recording of `git log` and `bun test`, then a small pretend shell answers what you
  * type. `demo logs` loads fictional retained history for scrolling and search; agent panes show
  * one notice instead of a TUI. A message sent from a chat gets a demo answer.
- * What does not: files, images, push and remote PCs, which need a real machine.
+ * A few fictional harness and source files can be previewed. Other files, images, push and
+ * remote PCs need a real machine.
  */
 import type { AgentIntegration, AgentStatus, ConversationTurn, IntegrationsResponse, Machine, MachineEvent, PaneDirection, PaneFindMatch, PaneFindRequest, PanePlan, PaneResized, PaneSplit, PaneSwapped, PaneZoomed, PendingMessage, PlanStep, PluginActionResult, PluginActions, PluginActionsResponse, PortalStatus, ServerMessage, SessionSnapshot, TabMoved, UsageReport, WorkspaceCreated, WorkspaceInfo, WorktreeEntry, WorktreeListing, WorktreeOpened, WorktreeRemoved } from "../../shared/protocol.ts";
 import type { RepoDiffFile, RepoDiffFileList, RepoDiffFilePatch, RepoDiffRepository, RepoDiffScope } from "../../shared/protocol.ts";
@@ -375,6 +376,12 @@ async function layoutBodyOf(method: string, init: RequestInit | undefined, input
 }
 
 const DEMO_FILES = ["src/routes/payments.ts", "src/lib/idempotency.ts", "src/metrics.ts", "src/pages/Reports.tsx", "src/money.ts", "src/money.test.ts", "package.json", "README.md"];
+
+const DEMO_PREVIEWS: Record<string, string> = {
+  "AGENTS.md": "# Project instructions\n\n- Run the tests before changing payment logic.\n- Keep API responses backward-compatible.\n- Never log customer payment details.\n",
+  ".codex/skills/payment-checks/SKILL.md": "# Payment checks\n\nVerify that retries use the original idempotency key and that the same request does not charge twice.\n",
+  "src/lib/idempotency.ts": "export function lookup(key: string) {\n  return store.get(key);\n}\n\nexport function remember(key: string, result: Response) {\n  store.set(key, result);\n}\n",
+};
 
 /**
  * The demo repository's uncommitted work, as GET /api/workspace/diff/* answers it: one file of
@@ -983,6 +990,21 @@ async function route(url: URL, method: string, init: RequestInit | undefined, in
     const entry = changed.find((candidate) => candidate.file.path === query.get("path"));
     if (!entry) return error("not_found", "nothing changed at that path in this comparison", 404);
     return json({ ...shared, file: entry.file, patch: entry.patch, unavailable: entry.patch === null ? "binary" : null, truncated: false, limits: { max_patch_bytes: DEMO_DIFF_LIMITS.max_patch_bytes, context_lines: DEMO_DIFF_LIMITS.context_lines } } satisfies RepoDiffFilePatch);
+  }
+  if (path === "/api/fs/harness" || path === "/api/fs/stat" || path === "/api/fs/file") {
+    const pane = paneOf(paneId);
+    const root = pane?.foreground_cwd ?? pane?.cwd;
+    if (!root) return error("pane_not_found", "no such pane", 404);
+    if (path === "/api/fs/harness") {
+      return json({ root, files: Object.keys(DEMO_PREVIEWS).filter((relative) => relative.endsWith(".md")).map((relative) => ({ relative, path: `${root}/${relative}` })), truncated: false });
+    }
+    const asked = query.get("path") ?? "";
+    const relative = asked.startsWith(root + "/") ? asked.slice(root.length + 1) : asked;
+    if (!Object.hasOwn(DEMO_PREVIEWS, relative)) return error("not_found", "no such demo file", 404);
+    const text = DEMO_PREVIEWS[relative]!;
+    const mime = relative.endsWith(".md") ? "text/markdown" : "text/plain";
+    if (path === "/api/fs/stat") return json({ path: `${root}/${relative}`, name: relative.split("/").at(-1), size: new TextEncoder().encode(text).length, modified: new Date().toISOString(), mime, kind: "text" });
+    return new Response(text, { headers: { "content-type": mime } });
   }
   if (path.startsWith("/api/fs/")) return error("not_found", "the demo has no files to open", 404);
   return error("demo", `${method} ${path} is not part of the demo`, 404);

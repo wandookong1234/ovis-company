@@ -13,6 +13,7 @@ export const SHORTCUTS = [
   { id: "scroll-up", label: "Scroll pane up", keys: ["Mod", "Shift", "PageUp"] },
   { id: "scroll-down", label: "Scroll pane down", keys: ["Mod", "Shift", "PageDown"] },
   { id: "toggle-sidebar", label: "Toggle sidebar", keys: ["Mod", "Shift", "B"] },
+  { id: "toggle-side-panel", label: "Toggle side panel", keys: ["Mod", "Shift", "Y"] },
   // Mod+Shift+N keeps working where the browser lets it through (the installed app), but Chrome
   // keeps Ctrl+Shift+N for a new incognito window in a tab: O is the one shown, and works in both
   { id: "new-session", label: "New workspace", keys: ["Mod", "Shift", "O"] },
@@ -48,6 +49,7 @@ const KEY_TO_ID: Readonly<Record<string, ShortcutId>> = {
   PageUp: "scroll-up",
   PageDown: "scroll-down",
   b: "toggle-sidebar",
+  y: "toggle-side-panel",
   n: "new-session",
   o: "new-session",
   ArrowUp: "previous-pane",
@@ -230,7 +232,7 @@ export function useShortcuts(actions: AppActions, enabled: boolean): void {
       if (keepsKeyForText(event)) return;
       event.preventDefault();
       // a held chord repeats: a tab or a split is made once per press, not once per key repeat
-      if (event.repeat && (shortcut === "new-tab" || shortcut === "split-right" || shortcut === "split-down")) return;
+      if (event.repeat && (shortcut === "toggle-side-panel" || shortcut === "new-tab" || shortcut === "split-right" || shortcut === "split-down")) return;
       switch (shortcut) {
         case "palette":
           actions.openPalette();
@@ -252,6 +254,9 @@ export function useShortcuts(actions: AppActions, enabled: boolean): void {
           break;
         case "toggle-sidebar":
           actions.toggleSidebar();
+          break;
+        case "toggle-side-panel":
+          actions.toggleSidePanel();
           break;
         case "new-session":
           actions.openNewSession();

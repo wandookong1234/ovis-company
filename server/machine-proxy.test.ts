@@ -5,6 +5,7 @@ import type { MachineManager } from "./machines.ts";
 
 // A remote bridge that answers like the local conversation route: an ETag, then 304 while unchanged.
 const asked: (string | null)[] = [];
+const harnessAsked: { pane: string | null; authorization: string | null; cookie: string | null }[] = [];
 const promptAsked: (string | null)[] = [];
 const PLAN_CARD = { id: "claude-plan:abc", agent: "claude", kind: "plan", title: "Plan", question: "Would you like to proceed?", options: [{ label: "Yes", description: null }], multi_select: false, custom_option_index: null };
 const diffAsked: { path: string; search: string; authorization: string | null; cookie: string | null; forwarded: string | null }[] = [];
@@ -14,6 +15,10 @@ const remote = Bun.serve({
     const path = new URL(request.url).pathname;
     if (path === "/api/pane/conversation/image") return new Response(new Uint8Array([137, 80, 78, 71]), { headers: { "content-type": "image/png" } });
     if (path === "/api/pane/conversation/tool-output") return new Response("complete remote output", { headers: { "content-type": "text/plain; charset=utf-8" } });
+    if (path === "/api/fs/harness") {
+      harnessAsked.push({ pane: new URL(request.url).searchParams.get("pane_id"), authorization: request.headers.get("authorization"), cookie: request.headers.get("cookie") });
+      return Response.json({ root: "/fixture", files: [], truncated: false });
+    }
     if (path === "/api/fs/file") return new Response("%PDF-1.7", { headers: { "content-type": "application/pdf" } });
     if (path === "/api/pane/prompt") {
       const search = new URL(request.url).searchParams;
@@ -86,6 +91,7 @@ it("opens a PC's file from a navigation another site started, and keeps every ot
   expect(head.headers.get("content-type")).toBe("application/pdf");
   const crossSite = { "sec-fetch-site": "cross-site" };
   for (const request of [
+    new Request("http://127.0.0.1/api/machines/pc1/fs/harness?pane_id=w1%3Ap1", { headers: crossSite }),
     new Request("http://127.0.0.1/api/machines/pc1/fs/stat?path=%2Ftmp%2Freport.pdf", { headers: crossSite }),
     new Request("http://127.0.0.1/api/machines/pc1/pane/conversation?pane_id=w1%3Ap1", { headers: crossSite }),
     new Request(file, { method: "POST", headers: { ...crossSite, "x-herdr-machine": "1" } }),
@@ -146,4 +152,11 @@ it("gives a watching device a PC's plan card without Claude's plan file, even fr
   // a device that can drive still gets the whole plan
   expect((await poll("w1%3Ap1", false)).prompt).toMatchObject({ plan_file: "/home/u/.claude/plans/p.md", body: "1. A secret step from the plan file." });
   expect(promptAsked.slice(before)).toEqual(["0", "0", null]);
+});
+
+it("lists the pane's harness through the configured PC bridge", async () => {
+  const response = await handleMachineRequest(new Request("http://127.0.0.1/api/machines/pc1/fs/harness?pane_id=w1%3Ap1", { headers: { cookie: "fixture=1" } }), manager);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ root: "/fixture", files: [], truncated: false });
+  expect(harnessAsked).toEqual([{ pane: "w1:p1", authorization: "Bearer remote-token", cookie: null }]);
 });

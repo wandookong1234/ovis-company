@@ -8,10 +8,10 @@ const SESSION_MS = 8 * 60 * 60_000;
 const TICKET_MS = 30_000;
 const AUTH_LIMIT = 128;
 const TICKET_PATH = "/api/auth/resource";
-const resourcePaths = new Set(["/api/fs/file", "/api/pane/conversation/image"]);
+const resourcePaths = new Set(["/api/fs/file", "/api/pane/conversation/image", "/api/site-preview"]);
 const secret = () => randomBytes(32).toString("hex");
 
-type Session = { deadline: number; timer: ReturnType<typeof setTimeout>; close: Set<() => void> };
+type Session = { sitePreview: boolean; deadline: number; timer: ReturnType<typeof setTimeout>; close: Set<() => void> };
 
 export class CompanyAuth {
   private readonly sessions = new Map<string, Session>();
@@ -86,8 +86,22 @@ export class CompanyAuth {
     const id = secret();
     const timer = setTimeout(() => this.revoke(id), this.sessionMs);
     timer.unref();
-    this.sessions.set(id, { deadline: now + this.sessionMs, timer, close: new Set() });
+    this.sessions.set(id, { sitePreview: false, deadline: now + this.sessionMs, timer, close: new Set() });
     return jsonResponse({ session: id });
+  }
+
+  sitePreviewEnabled(id: string | undefined): boolean {
+    return !!id && !!this.session(id) && this.sessions.get(id)?.sitePreview === true;
+  }
+
+  setSitePreview(id: string, enabled: boolean): boolean {
+    const session = this.session(id) && this.sessions.get(id);
+    if (!session) return false;
+    session.sitePreview = enabled;
+    if (!enabled) for (const [key, ticket] of this.tickets) {
+      if (ticket.id === id && ticket.target.pathname === "/api/site-preview") this.tickets.delete(key);
+    }
+    return true;
   }
 
   private signature(nonce: string, target: URL): string {
@@ -106,6 +120,7 @@ export class CompanyAuth {
     }
     const session = this.session(id) && this.sessions.get(id);
     if (!session) return unauthorizedJson();
+    if (target.pathname === "/api/site-preview" && !session.sitePreview) return jsonResponse({ error: { code: "site_preview_disabled", message: "Site preview is disabled" } }, 403);
     const media = body?.media === true;
     if (media) {
       const file = target.searchParams.get("path");

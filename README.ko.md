@@ -64,7 +64,7 @@ https://github.com/user-attachments/assets/d854dbb6-64bd-4eba-81c7-fbd3f525726b
     <td width="50%" valign="top">
       <a href="https://github.com/user-attachments/assets/bc419d3e-ebda-4fb5-acc5-e498609559fe"><img src="docs/media/readme/open.webp" width="100%" alt="실제 화면 녹화. 브라우저의 터미널에서 Claude Code가 bench/p95.svg를 작성했습니다. 답에 있는 경로를 클릭하면 파일 뷰어에 차트가 열리고, 폰 채팅의 같은 경로를 탭하면 전체 화면으로 열립니다."></a>
       <br><b>에이전트가 만든 결과물 열기</b>
-      <br><sub>터미널의 경로를 클릭하거나 채팅의 경로를 탭하면 그 자리에서 파일이 열립니다.</sub>
+      <br><sub>터미널이나 채팅의 경로를 누르면 파일이 열립니다. 오른쪽 보조 패널(Ctrl/⌘+Shift+Y)에서 HTML 실제 화면을 포함한 파일 미리보기, 선택한 pane의 프로젝트 하네스 파일, 로컬 HTTP 사이트 미리보기를 사용할 수 있습니다. 회사 모드의 사이트 탭은 설정에서 켭니다. 사이트 탭의 루프백 주소는 화면을 보고 있는 기기의 서버를 엽니다.</sub>
     </td>
     <td width="50%" valign="top">
       <a href="https://github.com/user-attachments/assets/150a4c9d-7667-4f63-ba56-8f91e6a25878"><img src="docs/media/readme/worktree.webp" width="100%" alt="실제 화면 녹화. 폰에서 checkout-api의 ⋯ 메뉴 → New worktree를 누르면 브랜치 worktree/clear-field-23e0이 미리 채워진 양식이 열리고, Claude Code를 고른 뒤 Create worktree를 탭합니다. 카메라가 브라우저로 옮겨 가면 checkout-api 폴더가 열려 있고 그 아래에 새 체크아웃이 Claude로 표시되어 붙어 있습니다. 이어서 그 줄은 worktree-clear-field-23e0 위에 Claude Code로 표시되고, Agents 목록에는 네 번째 에이전트로 추가됩니다."></a>

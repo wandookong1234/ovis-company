@@ -67,8 +67,10 @@ export interface ComposerProps {
   active?: boolean;
   agent: string | null;
   agentStatus?: AgentStatus;
-  /** an OmO pane's running background tasks: the status line opens their list */
+  /** running background tasks: the status line opens their list */
   backgroundTasks?: number;
+  /** OpenCode can switch sessions in one pane; its activity menu belongs to the reported session. */
+  activitySession?: string;
   /** the plan the pane's agent keeps, as far as it got: the same chip opens its steps */
   plan?: PlanSummary | null;
   /** the pane's turn ended on work still running in the background: its word is BG, not DONE (lib/status.ts paneStatus) */
@@ -246,6 +248,7 @@ export function Composer({
   agent,
   agentStatus,
   backgroundTasks = 0,
+  activitySession,
   plan = null,
   backgroundWait = false,
   metadata,
@@ -1312,7 +1315,7 @@ export function Composer({
             <Plus aria-hidden="true" />
           </button>
           {dictation.shown && <MicButton dictation={dictation} />}
-          <BackgroundTasks paneId={paneId} count={backgroundTasks} omo={agent === "omo"} claude={agent === "claude"} plan={plan} />
+          <BackgroundTasks key={activitySession} paneId={paneId} count={backgroundTasks} omo={agent === "omo"} discover={agent === "claude" || agent === "opencode"} plan={plan} />
         </div>
         {/* between the two control groups of the card's last row. The agent's name, its separator and the
             state word are read, not drawn: the mark and the header name the agent, and Stop, the live row and

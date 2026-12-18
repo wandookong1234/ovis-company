@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import type { Server, ServerWebSocket, Socket, SocketOptions } from "bun";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as checkedFs from "./company-fs.ts";
@@ -597,3 +597,33 @@ for (const extension of ["mp4", "mp3"]) {
     }
   });
 }
+
+test("company harness listing requires a session and a pane, and uses only its cwd", async () => {
+  const bridge = companyBridge();
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "tw-harness-company-")));
+  const path = join(root, "repo");
+  const cwd = join(path, "nested");
+  mkdirSync(cwd, { recursive: true });
+  mkdirSync(join(path, ".git"));
+  writeFileSync(join(root, "AGENTS.md"), "outside fixture");
+  writeFileSync(join(path, "AGENTS.md"), "inside fixture");
+  const route = `/api/fs/harness?pane_id=${paneId}&path=${encodeURIComponent(root)}`;
+  try {
+    bridge.setPane("opencode", "", cwd);
+    expect((await bridge.fetch(request(route))).status).toBe(401);
+    const auth = bearer(await bridge.login());
+    expect((await bridge.fetch(request(route, "GET", { ...auth, origin: "http://127.0.0.1:9999" }))).status).toBe(403);
+    expect((await bridge.fetch(request("/api/fs/harness", "GET", auth))).status).toBe(400);
+    const response = await bridge.fetch(request(route, "GET", auth));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ root: path, files: [{ path: join(path, "AGENTS.md"), relative: "AGENTS.md" }], truncated: false });
+    expect(bridge.calls.some(({ method, params }) => method === "pane.get" && params["pane_id"] === paneId)).toBe(true);
+    bridge.losePaneRead();
+    expect((await bridge.fetch(request(route, "GET", auth))).status).toBe(404);
+    expect((await bridge.fetch(request("/api/auth", "DELETE", auth))).status).toBe(204);
+    expect((await bridge.fetch(request(route, "GET", auth))).status).toBe(401);
+  } finally {
+    bridge.stop();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -1,3 +1,5 @@
+import { sitePreviewFromApp, sitePreviewResponse } from "./site-preview.ts";
+import { harnessFiles } from "./harness-files.ts";
 import { CompanyAuth } from "./company-auth.ts";
 import { companyChatInputVisible } from "./company-chat.ts";
 import { readHerdrProfiles, type HerdrMachineProfile } from "./herdr-profiles.ts";
@@ -25,7 +27,8 @@ import { compressResponse } from "./compress.ts";
 import { isMouseReport, sameAttachment } from "./input-guard.ts";
 import { startStatusCollector } from "./collector.ts";
 import { claudePanePid, claudePaneSession, conversationImage, ConversationUnavailable, forgetPaneTranscriptState, HistoryChanged, paneConversation, paneRunsOmo, toolOutput } from "./conversation.ts";
-import { OPENCODE_TOOL_REF } from "./opencode.ts";
+import { OPENCODE_TOOL_REF, opencodeDatabasePath } from "./opencode.ts";
+import { OpencodeActivityStatus } from "./opencode-activity.ts";
 import { DevinHistoryChanged } from "./devin.ts";
 import { ConversationMonitor } from "./conversation-monitor.ts";
 import { omoPanes } from "./omo.ts";
@@ -34,7 +37,7 @@ import { OMO_ALIASES, OmoStatus, processAlive } from "./omo-status.ts";
 import { omoRuns, omoTasks } from "./omo-tasks.ts";
 import { ClaudeSubagentStatus, claudeSubagents, within } from "./claude-subagents.ts";
 import { BackgroundWait } from "./background-wait.ts";
-import { SessionPlans } from "./session-plan.ts";
+import { SessionPlans, planSummary } from "./session-plan.ts";
 import { codexOpenRollout, paneCodexHome } from "./codex.ts";
 import { CompletionTracker, type OmoRest } from "./completion.ts";
 import { freeAgentName } from "./agent-name.ts";
@@ -1308,11 +1311,24 @@ export function createServer(
     codexPath: async (pane) => !panePathsAllowed(pane) ? null : codexOpenRollout(pane.pane_id, pane.cwd, await paneCodexHome(pane.pane_id, options.codexHome)),
     onChange: (paneId, summary) => planChanged(paneId, summary),
   });
+  // Native OpenCode uses its own local SQLite store, including in company mode. It contributes
+  // badges and list data only; the pane's status and input delivery still come from herdr.
+  const opencode = new OpencodeActivityStatus({
+    path: () => options.opencodeDb ?? opencodeDatabasePath(),
+    onChange: (paneId) => {
+      const status = completions.current(paneId);
+      if (status !== undefined) broadcastAll(paneStatus(paneId, status, {
+        background_tasks: opencode.tracks(paneId) ? opencode.countOf(paneId) : backgroundOf(paneId),
+        plan: opencode.tracks(paneId) ? opencode.summaryOf(paneId) : plans.summaryOf(paneId),
+      }));
+    },
+  });
   /** herdr's snapshot with OmO's and GJC's own status in it: what the completion tracker and web push are given */
   const rawSnapshot = async (): Promise<SessionSnapshot> => {
     const snapshot = await omoSnapshot();
     if (!companyMode) await gjc.refresh(snapshot.panes);
     const named = gjc.apply(omo.apply(snapshot));
+    opencode.refresh(named.panes);
     // not waited for: finding a transcript costs process calls, and a snapshot must not wait on them.
     // The plans come after: a Claude pane's transcript is the one the subagent tracker found
     void claudeAgents.refresh(named.panes).catch(() => undefined).then(() => plans.refresh(named.panes)).catch(() => undefined);
@@ -1324,13 +1340,14 @@ export function createServer(
   /** the snapshot clients get: finishes settled, OmO panes named, background tasks, waits and plan progress */
   const clientSnapshot = async (): Promise<SessionSnapshot> => {
     const snapshot = await completions.readSnapshot(rawSnapshot);
-    if (!snapshot.panes.some((pane) => backgroundOf(pane.pane_id) > 0 || waits.waiting(pane.pane_id) || plans.summaryOf(pane.pane_id) !== null)) return snapshot;
+    if (!snapshot.panes.some((pane) => backgroundOf(pane.pane_id) > 0 || opencode.countOf(pane.pane_id) > 0 || waits.waiting(pane.pane_id) || plans.summaryOf(pane.pane_id) !== null || opencode.summaryOf(pane.pane_id) !== null)) return snapshot;
     return {
       ...snapshot,
       panes: snapshot.panes.map((pane) => {
-        const background = backgroundOf(pane.pane_id);
+        const native = (pane.agent ?? pane.agent_session?.agent) === "opencode" ? opencode.activityOf(pane) : null;
+        const background = native === null ? backgroundOf(pane.pane_id) : native.running;
         const waiting = waits.waiting(pane.pane_id);
-        const plan = plans.summaryOf(pane.pane_id);
+        const plan = native === null ? plans.summaryOf(pane.pane_id) : planSummary(native.steps);
         return background > 0 || waiting || plan !== null ? { ...pane, ...(background > 0 ? { background_tasks: background } : {}), ...(waiting ? { background_wait: true as const } : {}), ...(plan !== null ? { plan } : {}) } : pane;
       }),
     };
@@ -1866,7 +1883,7 @@ export function createServer(
    */
   function claudeAgentsChanged(paneId: string, running: number, turnRunning: number, promptAt: number | null, resetHold = false): void {
     const changed = waits.running(paneId, turnRunning, promptAt) || resetHold;
-    if (paneId === settling) return;
+    if (paneId === settling || opencode.tracks(paneId)) return;
     const status = completions.current(paneId);
     // a pane never reported here carries its count in the next snapshot
     if (status === undefined) return;
@@ -1887,7 +1904,7 @@ export function createServer(
   /** A pane's plan moved on: keep its current status and background wait, and alert nothing. */
   function planChanged(paneId: string, plan: PlanSummary | null): void {
     const status = completions.current(paneId);
-    if (status !== undefined) broadcastAll(paneStatus(paneId, status, { plan }));
+    if (status !== undefined && !opencode.tracks(paneId)) broadcastAll(paneStatus(paneId, status, { plan }));
   }
 
   // a bridge (no roster of its own) tells its connection server instead (#555)
@@ -1973,6 +1990,7 @@ export function createServer(
       holdPendingPane(paneId, { code: "pane_not_found", message: "The pane ended; its pending messages were not sent" });
       pending.forget(paneId);
       waits.forget(paneId);
+      opencode.forget(paneId);
       completions.forget(paneId);
       // the terminal is gone, so is whatever its chat parsed (server/conversation.ts)
       forgetPaneTranscriptState(paneId);
@@ -2257,6 +2275,35 @@ export function createServer(
         }
       }
 
+      if (pathname === "/api/site-preview") {
+        if (!sameOrigin(request)) return new Response(null, { status: 403 });
+        if (companyAuth && request.method === "POST" && companySession) {
+          let body: unknown;
+          try { body = await request.json(); } catch { return badRequest("invalid_json", "request body must be JSON"); }
+          if (!isJsonObject(body) || typeof body["enabled"] !== "boolean") return badRequest("invalid_body", "enabled is required");
+          return companyAuth.setSitePreview(companySession, body["enabled"]) ? new Response(null, { status: 204 }) : unauthorizedJson();
+        }
+        if (request.method !== "GET") return badRequest("method_not_allowed", "use GET");
+        // company mode takes a ticket of a session that switched previews on
+        const allowed = companyAuth ? resource && companyAuth.sitePreviewEnabled(companySession) : sitePreviewFromApp(request);
+        if (!allowed) return new Response(null, { status: 403 });
+        return sitePreviewResponse(url.searchParams.get("url") ?? "", new URL(request.url).origin);
+      }
+
+      if (pathname === "/api/fs/harness") {
+        if (request.method !== "GET") return badRequest("method_not_allowed", "use GET");
+        if (!sameOrigin(request)) return jsonResponse({ error: { code: "cross_site", message: "Use controls from this app" } }, 403);
+        const paneId = url.searchParams.get("pane_id");
+        if (!paneId) return badRequest("invalid_pane", "pane_id is required");
+        try {
+          const { cwd } = await paneContext(paneId);
+          if (!companySessionActive(companySession)) return unauthorizedJson();
+          const listing = harnessFiles(cwd, url.searchParams.get("refresh") === "1");
+          if (!companySessionActive(companySession)) return unauthorizedJson();
+          return listing === null ? badRequest("invalid_cwd", "pane has no readable local directory") : jsonResponse(listing, 200, { "cache-control": "no-store" });
+        } catch (error) { return errorResponse(error); }
+      }
+
       if (pathname === "/api/fs/stat" || pathname === "/api/fs/file") {
         if (request.method !== "GET" && request.method !== "HEAD") return badRequest("method_not_allowed", "use GET");
         if (crossSiteFileRead(request)) return jsonResponse({ error: { code: "cross_site", message: "A file is read from this app or opened in a tab, not loaded by another page" } }, 403);
@@ -2276,7 +2323,7 @@ export function createServer(
         if (found === null) return jsonResponse({ error: { code: "not_found", message: "no readable file at that path" } }, 404);
         // several files end in that name: the viewer lists them to choose from
         if ("candidates" in found) return jsonResponse({ error: { code: "ambiguous_path", message: "several files have that name", candidates: found.candidates } }, 409);
-        return pathname === "/api/fs/stat" ? jsonResponse(found.info) : fileResponse(found.info, url.searchParams.get("download") === "1", !companyMode && url.searchParams.get("render") === "1");
+        return pathname === "/api/fs/stat" ? jsonResponse(found.info) : fileResponse(found.info, url.searchParams.get("download") === "1", url.searchParams.get("render") === "1");
       }
 
       if (pathname === "/api/workspace/directories" && request.method === "POST") {
@@ -2713,16 +2760,18 @@ export function createServer(
         // server_time: the browser's clock can differ from this PC's, and the list says how long tasks ran
         const server_time = new Date().toISOString();
         if (session === null) {
-          // a Claude pane's subagents, read from its session's files; nothing for any other pane.
-          // Its transcript is found here if the background lookup has not got to it yet
-          // (for a second at most: a slow herdr answers with what is known, and the next ask has the rest)
-          // An unknown pane costs a fresh herdr lookup too; the client bounds its discovery retries.
-          if (claudeAgents.sessionOf(paneId) === null) {
+          // Check the current pane before returning OpenCode's cached child sessions. Claude's
+          // transcript is found here if it has not been looked up yet, for a second at most.
+          const seen: { pane?: HerdrPane } = {};
+          if (opencode.tracks(paneId) || claudeAgents.sessionOf(paneId) === null) {
             await within(1000, (async () => {
-              const pane = await paneGet(paneId);
-              if (companyMode && (!pane.cwd || !allowsFilesystemPath(pane.cwd))) return;
-              await claudeAgents.ensure(pane);
+              const pane = seen.pane = await paneGet(paneId);
+              if (!panePathsAllowed(pane) || (pane.agent ?? pane.agent_session?.agent) === "opencode") return;
+              if (claudeAgents.sessionOf(paneId) === null) await claudeAgents.ensure(pane);
             })());
+          }
+          if (seen.pane && (seen.pane.agent ?? seen.pane.agent_session?.agent) === "opencode") {
+            return jsonResponse({ tasks: opencode.activityOf(seen.pane).tasks, runs: [], server_time });
           }
           const claude = claudeAgents.sessionOf(paneId);
           return jsonResponse({ tasks: claude === null ? [] : claudeSubagents(claude.path, claude.live, Date.now(), claude.startedAt), runs: [], server_time });
@@ -2742,13 +2791,14 @@ export function createServer(
           await within(1000, (async () => {
             const pane = seen.pane = (await sessionSnapshot()).panes.find((candidate) => candidate.pane_id === paneId);
             if (pane === undefined || !panePathsAllowed(pane) || plans.known(pane)) return;
+            if ((pane.agent ?? pane.agent_session?.agent) === "opencode") return;
             if (pane.agent === "claude") await claudeAgents.ensure(pane);
             await plans.ensure(pane, true);
           })());
         }
         // only the pane as herdr has it now is told its plan: one herdr did not answer for in time, no longer has, or has
         // in a session not looked up yet is told none, never the plan read before (session-plan.ts planOf)
-        const steps = plans.planOf(seen.pane);
+        const steps = (seen.pane?.agent ?? seen.pane?.agent_session?.agent) === "opencode" ? opencode.activityOf(seen.pane).steps : plans.planOf(seen.pane);
         const answer: PanePlan = { plan: steps === null ? null : { steps }, server_time: new Date().toISOString() };
         return jsonResponse(answer);
       }
@@ -3843,6 +3893,7 @@ export function createServer(
   const waitTimer = setInterval(waitsRanOut, 1000);
   waitTimer.unref?.();
   plans.start();
+  opencode.start();
 
   if (portal) {
     let resume: Promise<void>;
@@ -3885,6 +3936,7 @@ export function createServer(
       claudeAgents.stop();
       clearInterval(waitTimer);
       plans.stop();
+      opencode.stop();
       machines?.stop();
       void portal?.shutdown();
       registration?.close();

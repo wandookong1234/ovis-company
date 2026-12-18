@@ -88,7 +88,10 @@ function cacheControlFor(pathname: string): string {
  *   an explicit `new WebSocket("ws://<same host>/ws")` and the machines event stream both
  *   connect under the enforcing header).
  * - `media-src 'self'`: the file viewer's <video>/<audio>, same-origin.
- * - `frame-src 'self'`: the PDF viewer frames /api/fs/file, same-origin.
+ * - `frame-src 'self'`: the PDF viewer and HTML pages (/api/fs/file) and the site preview's
+ *   wrapper (/api/site-preview), same-origin. Never widen it: a sandboxed HTML page may navigate
+ *   itself to whatever this allows, carrying what it holds. Only the wrapper's own answer names
+ *   a loopback origin, one at a time.
  * - `worker-src 'self'`: the service worker is /sw.js, same-origin.
  * - `object-src 'none'`: no <object>/<embed> in the app, and none may appear.
  * - `base-uri 'self'`: no <base>, and a tag that adds one changes what every relative URL
